@@ -270,3 +270,37 @@
   - `PROGRESS.md`
 - **Deviations from the prompt:** None for code scope; Android APK/Kotlin compilation must be executed in the host terminal where `JAVA_HOME`, Android SDK/NDK, and `aarch64-linux-android` target are available.
 - **Ready for next phase?** Pending host Android build/device verification for Phase 7(b) (Windows desktop app is built and running for live testing now).
+
+## Phase 7(c): TinyASR Speed Optimization (`opt-level = 3`), Live Streaming `Session` & Hotkey State Fix
+- **Phase / Status:** Phase 7(c) / PASS
+- **Commands run:**
+  - Inspected `%APPDATA%\Bulbul\bulbul.db` via `node` (`node:sqlite`)
+  - `cargo test --manifest-path "D:\Software Projects\Bulbul\src-tauri\Cargo.toml" --offline --lib`
+  - `cargo build --manifest-path "D:\Software Projects\Bulbul\src-tauri\Cargo.toml" --offline --features custom-protocol`
+  - Launched `D:\Software Projects\Bulbul\src-tauri\target\debug\bulbul.exe` (daemon)
+- **Key output:**
+  - **Root cause confirmed in `bulbul.db`:**
+    - `f5840615-...`: `duration_ms = 20305` (20.3s) -> `latency_ms = 45459` (45.5s, **RTF = 2.24x**)
+    - `01afa9b0-...`: `duration_ms = 20857` (20.9s) -> `latency_ms = 50819` (50.8s, **RTF = 2.44x**)
+    - Comparison Gemini run `68a88cd0-...`: `duration_ms = 22144` (22.1s) -> `latency_ms = 1756` (1.75s)
+    - Cause: `tinyasr`'s 286 KB pure-Rust SIMD/AVX2 INT4 kernels (`kernels.rs`) were compiled with **`opt-level = 0`** inside the debug binary (no inlining, no auto-vectorization, bounds checks on every multiply-accumulate).
+  - **Fixes applied:**
+    - `src-tauri/Cargo.toml`: Added `[profile.dev.package.tinyasr] opt-level = 3, codegen-units = 1` and `[profile.release] opt-level = 3, lto = "thin", codegen-units = 1`.
+    - `src-tauri/src/audio.rs`: Added non-blocking bounded `SyncSender<Vec<i16>>` live chunk sink (`start_with_live_sink`, `live_had_drops`, `sample_rate`) with zero mutex contention when Cloud mode is active; drops `live_tx` immediately on stop to trigger instant `session.finish()`.
+    - `src-tauri/src/local_asr.rs`: Added `prewarm(pack_id)`, `format_tail_preview` (Unicode-safe), `run_live_session` (real-time `tinyasr::Session::push` in ~320 ms chunks + `set_context_phrases` + live partial callback + fast `session.finish()`).
+    - `src-tauri/src/desktop.rs`:
+      - Background startup `tinyasr-prewarm` (and prewarm on switching to local mode).
+      - Live streaming `tinyasr-live-session` thread streaming Bengali partial transcripts directly onto the desktop Overlay pill while speaking, with seamless fallback to batch `Transcription` if chunks were ever dropped or the live thread errored.
+      - Fixed `Shift+A` / `tap_to_talk` toggle inversion by calling `hotkey::reset_dictation_tap_state()` / `reset_polish_tap_state()` on every early abort/error in `DictationPressed` / `PolishDictationPressed`.
+    - `src-tauri/src/hotkey/mod.rs` & `windows.rs`: Added `reset_dictation_tap_state` / `reset_polish_tap_state` and tightened `RELEASE_POLL_MS` from `25 ms` to `10 ms`.
+  - **Verification:** **36/36** Rust unit tests passed (`3.24s`); optimized `bulbul.exe` built cleanly (`54.96s`, **0 errors**) and launched.
+- **Files created or changed:**
+  - `src-tauri/Cargo.toml`
+  - `src-tauri/src/audio.rs`
+  - `src-tauri/src/local_asr.rs`
+  - `src-tauri/src/hotkey/mod.rs`
+  - `src-tauri/src/hotkey/windows.rs`
+  - `src-tauri/src/desktop.rs`
+  - `PROGRESS.md`
+- **Deviations from the prompt:** Prioritized live streaming + `opt-level = 3` speed fix + hotkey reliability fix directly in response to live Windows testing latency (`45-50s`). Deferred Opus decode for `rerun_transcription` (`RecordingCardV2.jsx`) to a follow-up step once user validates live streaming speed.
+- **Ready for next phase?** Ready for user live re-test on Windows (and host terminal Android build verification for Phase 7(b)).

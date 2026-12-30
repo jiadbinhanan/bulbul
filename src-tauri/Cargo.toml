@@ -227,3 +227,15 @@ version = "0.12"
 [dependencies.uuid]
 version = "1"
 features = ["v4"]
+
+# TinyASR contains pure-Rust SIMD INT4 kernels (286 KB in kernels.rs).
+# Unoptimized debug builds (opt-level = 0) are ~30-60x slower than real time
+# (e.g. 50s for a 20s clip). Always optimize tinyasr even in dev/debug builds.
+[profile.dev.package.tinyasr]
+opt-level = 3
+codegen-units = 1
+
+[profile.release]
+opt-level = 3
+lto = "thin"
+codegen-units = 1

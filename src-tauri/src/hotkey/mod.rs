@@ -93,6 +93,22 @@ pub fn tap_to_talk_enabled() -> bool {
     TAP_TO_TALK.load(std::sync::atomic::Ordering::SeqCst)
 }
 
+/// Resets dictation tap state when the orchestrator rejects or aborts a press
+/// (e.g. missing local model, missing API key, or mic init error). Prevents the
+/// toggle flag from staying inverted where the next hotkey press does nothing.
+pub fn reset_dictation_tap_state() {
+    use std::sync::atomic::Ordering;
+    DICTATION_TAP_ACTIVE.store(false, Ordering::SeqCst);
+    *DICTATION_PRESS_START.lock() = None;
+}
+
+/// Resets polish dictation tap state on orchestrator rejection/abort.
+pub fn reset_polish_tap_state() {
+    use std::sync::atomic::Ordering;
+    POLISH_TAP_ACTIVE.store(false, Ordering::SeqCst);
+    *POLISH_PRESS_START.lock() = None;
+}
+
 /// Routes raw physical press/release events through smart hybrid hold & tap logic.
 pub fn route_physical_event(evt: HotkeyEvent, tx: &Sender<HotkeyEvent>) {
     use std::sync::atomic::Ordering;

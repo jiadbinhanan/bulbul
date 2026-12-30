@@ -81,6 +81,193 @@ pub fn hybrid_cleaner_order(
 /// Chunk size (2 seconds @ 16 kHz) when feeding finished buffers into `Transcription`.
 const BATCH_PUSH_CHUNK_SAMPLES: usize = (TINYASR_SAMPLE_RATE as usize) * 2;
 
+/// Target batch size (~320 ms @ 16 kHz) before pushing live chunks into `tinyasr::Session`.
+const LIVE_PUSH_MIN_SAMPLES: usize = 5120;
+
+/// Pre-loads a TinyASR pack into shared RAM on a background thread so the very
+/// first dictation incurs zero model-load latency.
+pub fn prewarm(pack_id: &str) {
+    if !is_pack_installed(pack_id) {
+        return;
+    }
+    let t0 = Instant::now();
+    match ensure_loaded(pack_id) {
+        Ok(_) => tracing::info!(
+            "tinyasr: prewarm complete for pack '{}' in {}ms",
+            pack_id,
+            t0.elapsed().as_millis()
+        ),
+        Err(e) => tracing::warn!("tinyasr: prewarm failed for '{pack_id}': {e:#}"),
+    }
+}
+
+/// Truncates a live transcript to its trailing `max_chars` Unicode characters
+/// with a leading ellipsis so it fits smoothly inside the compact Overlay pill.
+pub fn format_tail_preview(text: &str, max_chars: usize) -> String {
+    let trimmed = text.trim();
+    if trimmed.is_empty() || max_chars == 0 {
+        return String::new();
+    }
+    let count = trimmed.chars().count();
+    if count <= max_chars {
+        return trimmed.to_string();
+    }
+    let skip = count.saturating_sub(max_chars.saturating_sub(2));
+    let tail: String = trimmed.chars().skip(skip).collect();
+    format!("… {}", tail.trim_start())
+}
+
+fn apply_session_events(
+    events: Vec<tinyasr::Event>,
+    committed: &mut Vec<tinyasr::Word>,
+    open: &mut Vec<tinyasr::Word>,
+    tail: &mut Vec<tinyasr::Word>,
+) -> bool {
+    let mut changed = false;
+    for ev in events {
+        match ev {
+            tinyasr::Event::Commit(ws) => {
+                if !ws.is_empty() {
+                    committed.extend(ws);
+                    open.clear();
+                    tail.clear();
+                    changed = true;
+                }
+            }
+            tinyasr::Event::Replace(ws) => {
+                *committed = ws;
+                open.clear();
+                tail.clear();
+                changed = true;
+            }
+            tinyasr::Event::Partial { open: o, tail: t } => {
+                *open = o;
+                *tail = t;
+                changed = true;
+            }
+            tinyasr::Event::Eou { .. } => {}
+        }
+    }
+    changed
+}
+
+fn combine_live_text(
+    committed: &[tinyasr::Word],
+    open: &[tinyasr::Word],
+    tail: &[tinyasr::Word],
+) -> String {
+    let mut all = Vec::with_capacity(committed.len() + open.len() + tail.len());
+    all.extend_from_slice(committed);
+    all.extend_from_slice(open);
+    all.extend_from_slice(tail);
+    join_words(&all)
+}
+
+/// Runs a real-time streaming TinyASR `Session` while the user speaks.
+///
+/// Audio chunks arrive as mono `i16` PCM at `src_rate` Hz over `rx`. When the
+/// sender is dropped on hotkey release, remaining buffered audio is flushed via
+/// `session.finish()` (typically milliseconds because speech was already decoded
+/// incrementally) and the final transcript is returned.
+pub fn run_live_session<F>(
+    rx: std::sync::mpsc::Receiver<Vec<i16>>,
+    src_rate: u32,
+    lang: &str,
+    beam: u32,
+    low_cpu: bool,
+    hotwords: &[String],
+    mut on_partial: F,
+) -> Result<String>
+where
+    F: FnMut(&str),
+{
+    let norm_lang = normalize_tinyasr_lang(lang)?;
+    let pack_id = pack_id_for_lang(norm_lang)?;
+    let models = ensure_loaded(pack_id)?;
+    let eff_beam = effective_beam(beam, low_cpu);
+
+    let mut session = tinyasr::Session::new(
+        &models,
+        norm_lang,
+        tinyasr::Options {
+            beam: eff_beam,
+            low_cpu,
+            ..Default::default()
+        },
+    )
+    .map_err(|e| anyhow!("TinyASR live session init error: {e}"))?;
+
+    if !hotwords.is_empty() {
+        let refs: Vec<&str> = hotwords
+            .iter()
+            .map(|s| s.trim())
+            .filter(|s| !s.is_empty())
+            .take(256)
+            .collect();
+        if !refs.is_empty() {
+            session.set_context_phrases(&refs, tinyasr::DEFAULT_CONTEXT_SCORE);
+        }
+    }
+
+    let mut pending_i16: Vec<i16> = Vec::with_capacity(src_rate as usize);
+    let min_src_samples = ((src_rate as usize) * LIVE_PUSH_MIN_SAMPLES) / (TINYASR_SAMPLE_RATE as usize);
+    let mut committed: Vec<tinyasr::Word> = Vec::new();
+    let mut open: Vec<tinyasr::Word> = Vec::new();
+    let mut tail: Vec<tinyasr::Word> = Vec::new();
+    let mut last_preview = String::new();
+
+    while let Ok(chunk) = rx.recv() {
+        if chunk.is_empty() {
+            continue;
+        }
+        pending_i16.extend_from_slice(&chunk);
+        while let Ok(extra) = rx.try_recv() {
+            pending_i16.extend_from_slice(&extra);
+        }
+        if pending_i16.len() < min_src_samples.max(1600) {
+            continue;
+        }
+        let batch = std::mem::take(&mut pending_i16);
+        let f32_16k = resample_to_16k_f32(&batch, src_rate);
+        if f32_16k.is_empty() {
+            continue;
+        }
+        let events = session.push(&f32_16k);
+        if apply_session_events(events, &mut committed, &mut open, &mut tail) {
+            let full = combine_live_text(&committed, &open, &tail);
+            let preview = format_tail_preview(&full, 36);
+            if !preview.is_empty() && preview != last_preview {
+                on_partial(&preview);
+                last_preview = preview;
+            }
+        }
+    }
+
+    // Flush any remaining tail audio before finishing the session.
+    if !pending_i16.is_empty() {
+        let f32_16k = resample_to_16k_f32(&pending_i16, src_rate);
+        if !f32_16k.is_empty() {
+            let events = session.push(&f32_16k);
+            apply_session_events(events, &mut committed, &mut open, &mut tail);
+        }
+    }
+    let final_events = session.finish();
+    apply_session_events(final_events, &mut committed, &mut open, &mut tail);
+
+    if let Some(loaded) = engine_slot().lock().as_mut() {
+        if loaded.pack_id == pack_id {
+            loaded.last_used = Instant::now();
+        }
+    }
+
+    let final_text = if !committed.is_empty() {
+        join_words(&committed)
+    } else {
+        combine_live_text(&committed, &open, &tail)
+    };
+    Ok(final_text)
+}
+
 struct LoadedModels {
     pack_id: String,
     models: Arc<tinyasr::Models>,
@@ -490,6 +677,15 @@ mod tests {
         assert!(!is_local_provider("cloud"));
         assert!(is_hybrid_provider("tinyasr_hybrid"));
         assert!(!is_hybrid_provider("tinyasr"));
+    }
+
+    #[test]
+    fn format_tail_preview_handles_unicode_safely() {
+        assert_eq!(format_tail_preview("আমি বাংলায় বলছি", 36), "আমি বাংলায় বলছি");
+        let long = "আমি এখন বাংলায় লাইভ স্ট্রিমিং টেস্ট করছি খুব দ্রুত";
+        let prev = format_tail_preview(long, 16);
+        assert!(prev.starts_with('…'));
+        assert!(prev.chars().count() <= 16);
     }
 
     #[test]

@@ -1279,6 +1279,11 @@ fn save_config(
     if prev_stt_provider != next_stt_provider {
         if !local_asr::is_local_provider(&next_stt_provider) {
             local_asr::unload();
+        } else if let Ok(pack_id) = local_asr::pack_id_for_lang(&state.config.lock().tinyasr_language) {
+            let pid = pack_id.to_string();
+            let _ = thread::Builder::new()
+                .name("tinyasr-prewarm".into())
+                .spawn(move || local_asr::prewarm(&pid));
         }
         let _ = app.emit("overlay-config-changed", &next_stt_provider);
     }
@@ -3699,6 +3704,19 @@ pub fn run() {
 
             // Periodic idle-unload check for local TinyASR weights (no-op when
             // `tinyasr_idle_unload_secs == 0`, the desktop default).
+            // Also pre-warm the configured local pack in background at startup
+            // so the very first dictation incurs zero model-load latency.
+            {
+                let cfg_snapshot = handle.state::<AppState>().config.lock().clone();
+                if local_asr::is_local_provider(&cfg_snapshot.stt_provider) {
+                    if let Ok(pack_id) = local_asr::pack_id_for_lang(&cfg_snapshot.tinyasr_language) {
+                        let pid = pack_id.to_string();
+                        let _ = thread::Builder::new()
+                            .name("tinyasr-prewarm".into())
+                            .spawn(move || local_asr::prewarm(&pid));
+                    }
+                }
+            }
             {
                 let idle_handle = handle.clone();
                 tauri::async_runtime::spawn(async move {
@@ -4075,7 +4093,18 @@ fn spawn_orchestrator(handle: AppHandle, rx: std::sync::mpsc::Receiver<HotkeyEve
         //   - PolishDictationPressed → CleanupMode::Polished, forced
         // Release handlers ignore which key fired and just process the
         // active recording with whatever meta.mode says.
-        let mut active: Option<(Recorder, PendingDictation)> = None;
+        let mut active: Option<(
+            Recorder,
+            PendingDictation,
+            Option<std::thread::JoinHandle<anyhow::Result<String>>>,
+        )> = None;
+        let reset_tap_for = |e: &HotkeyEvent| {
+            if matches!(e, HotkeyEvent::PolishDictationPressed) {
+                hotkey::reset_polish_tap_state();
+            } else {
+                hotkey::reset_dictation_tap_state();
+            }
+        };
         for evt in rx {
             match evt {
                 HotkeyEvent::DictationPressed | HotkeyEvent::PolishDictationPressed => {
@@ -4099,6 +4128,7 @@ fn spawn_orchestrator(handle: AppHandle, rx: std::sync::mpsc::Receiver<HotkeyEve
                                 emit_status(&handle, "error", Some(msg.clone()));
                                 notify(&handle, "Bulbul Local Model", &msg);
                                 show_settings(&handle);
+                                reset_tap_for(&evt);
                                 continue;
                             }
                             Err(e) => {
@@ -4106,6 +4136,7 @@ fn spawn_orchestrator(handle: AppHandle, rx: std::sync::mpsc::Receiver<HotkeyEve
                                 emit_status(&handle, "error", Some(msg.clone()));
                                 notify(&handle, "Bulbul Local Model", &msg);
                                 show_settings(&handle);
+                                reset_tap_for(&evt);
                                 continue;
                             }
                         }
@@ -4120,6 +4151,7 @@ fn spawn_orchestrator(handle: AppHandle, rx: std::sync::mpsc::Receiver<HotkeyEve
                                 );
                                 notify(&handle, "Bulbul", "Set your Gemini API key in Settings first.");
                                 show_settings(&handle);
+                                reset_tap_for(&evt);
                                 continue;
                             }
                         } else if !cfg.has_api_key() {
@@ -4130,6 +4162,7 @@ fn spawn_orchestrator(handle: AppHandle, rx: std::sync::mpsc::Receiver<HotkeyEve
                             );
                             notify(&handle, "Bulbul", "Set your Groq API key in Settings first.");
                             show_settings(&handle);
+                            reset_tap_for(&evt);
                             continue;
                         }
                     }
@@ -4139,11 +4172,53 @@ fn spawn_orchestrator(handle: AppHandle, rx: std::sync::mpsc::Receiver<HotkeyEve
                         cfg.mode.clone()
                     };
                     let pre_recorder = Instant::now();
-                    match Recorder::start() {
-                        Ok(rec) => {
+                    let rec_res = if use_local {
+                        let (live_tx, live_rx) = std::sync::mpsc::sync_channel::<Vec<i16>>(512);
+                        match Recorder::start_with_live_sink(live_tx) {
+                            Ok(rec) => {
+                                let src_rate = rec.sample_rate();
+                                let db = handle.state::<AppState>().db.clone();
+                                let (mut vocab, _) = db::get_active_vocabulary_terms(&db).unwrap_or_default();
+                                if let Ok(dict) = db::list_dictionary(&db) {
+                                    for entry in dict {
+                                        if !vocab.contains(&entry.to_word) {
+                                            vocab.push(entry.to_word);
+                                        }
+                                    }
+                                }
+                                let local_lang = cfg.tinyasr_language.clone();
+                                let beam = cfg.tinyasr_beam;
+                                let low_cpu = cfg.tinyasr_low_cpu;
+                                let app_live = handle.clone();
+                                let live_jh = thread::Builder::new()
+                                    .name("tinyasr-live-session".into())
+                                    .spawn(move || {
+                                        local_asr::run_live_session(
+                                            live_rx,
+                                            src_rate,
+                                            &local_lang,
+                                            beam,
+                                            low_cpu,
+                                            &vocab,
+                                            move |preview| {
+                                                emit_status(&app_live, "listening", Some(preview.to_string()));
+                                            },
+                                        )
+                                    })
+                                    .ok();
+                                Ok((rec, live_jh))
+                            }
+                            Err(e) => Err(e),
+                        }
+                    } else {
+                        Recorder::start().map(|rec| (rec, None))
+                    };
+                    match rec_res {
+                        Ok((rec, live_jh)) => {
                             let recorder_ready = Instant::now();
                             tracing::info!(
-                                "recording started (mode={cleanup_mode:?}) — config_lock+mode={}µs Recorder::start={}ms",
+                                "recording started (mode={cleanup_mode:?}, live_local={}) — config_lock+mode={}µs Recorder::start={}ms",
+                                live_jh.is_some(),
                                 pre_recorder.duration_since(press_received_at).as_micros(),
                                 recorder_ready.duration_since(pre_recorder).as_millis(),
                             );
@@ -4162,17 +4237,18 @@ fn spawn_orchestrator(handle: AppHandle, rx: std::sync::mpsc::Receiver<HotkeyEve
                                 language: cfg.language.clone(),
                                 mode: cleanup_mode,
                             };
-                            active = Some((rec, meta));
+                            active = Some((rec, meta, live_jh));
                         }
                         Err(e) => {
                             tracing::error!("recorder start failed: {e:#}");
                             emit_status(&handle, "error", Some(format!("{e:#}")));
                             notify(&handle, "Bulbul mic error", &format!("{e:#}"));
+                            reset_tap_for(&evt);
                         }
                     }
                 }
                 HotkeyEvent::DictationReleased | HotkeyEvent::PolishDictationReleased => {
-                    let Some((rec, meta)) = active.take() else {
+                    let Some((rec, meta, live_jh)) = active.take() else {
                         continue;
                     };
                     let captured = rec.captured_seconds();
@@ -4183,7 +4259,13 @@ fn spawn_orchestrator(handle: AppHandle, rx: std::sync::mpsc::Receiver<HotkeyEve
                     // global mode is Raw or Clean.
                     cfg.mode = meta.mode.clone();
                     let min_secs = cfg.min_recording_seconds.min(0.25);
+                    let had_drops = rec.live_had_drops();
+                    let need_local_pcm = local_asr::is_local_provider(&cfg.stt_provider)
+                        && (had_drops || live_jh.is_none());
                     if captured < min_secs {
+                        // Drop recorder via finish_with_local_pcm(false) so live_tx closes cleanly.
+                        let _ = rec.finish_with_local_pcm(false);
+                        drop(live_jh);
                         tracing::info!(
                             "discarding {:.2}s clip (min {:.2}s)",
                             captured,
@@ -4192,10 +4274,10 @@ fn spawn_orchestrator(handle: AppHandle, rx: std::sync::mpsc::Receiver<HotkeyEve
                         emit_status(&handle, "idle", Some("Too short, ignored.".into()));
                         continue;
                     }
-                    let need_local_pcm = local_asr::is_local_provider(&cfg.stt_provider);
                     let result = match rec.finish_with_local_pcm(need_local_pcm) {
                         Ok(r) => r,
                         Err(e) => {
+                            drop(live_jh);
                             tracing::error!("encoding WAV failed: {e:#}");
                             emit_status(&handle, "error", Some(format!("{e:#}")));
                             notify(&handle, "Bulbul audio error", &format!("{e:#}"));
@@ -4211,6 +4293,7 @@ fn spawn_orchestrator(handle: AppHandle, rx: std::sync::mpsc::Receiver<HotkeyEve
                     if result.peak_dbfs < SILENCE_PEAK_DBFS
                         || result.max_window_rms_dbfs < SILENCE_WINDOW_RMS_DBFS
                     {
+                        drop(live_jh);
                         tracing::info!(
                             "discarding silent clip (peak={:.1} dBFS, rms={:.1} dBFS, max_window_rms={:.1} dBFS, {:.2}s)",
                             result.peak_dbfs,
@@ -4232,7 +4315,18 @@ fn spawn_orchestrator(handle: AppHandle, rx: std::sync::mpsc::Receiver<HotkeyEve
                     let opus = result.opus;
                     let pcm_16k_f32 = result.pcm_16k_f32;
                     tauri::async_runtime::spawn(async move {
-                        process_pipeline(handle_for_task, cfg, wav, opus, pcm_16k_f32, meta, duration_ms).await;
+                        process_pipeline(
+                            handle_for_task,
+                            cfg,
+                            wav,
+                            opus,
+                            pcm_16k_f32,
+                            live_jh,
+                            had_drops,
+                            meta,
+                            duration_ms,
+                        )
+                        .await;
                     });
                 }
                 HotkeyEvent::TransformTriggered(transform_id) => {
@@ -4689,6 +4783,8 @@ async fn process_pipeline(
     wav: Vec<u8>,
     opus: Vec<u8>,
     pcm_16k_f32: Vec<f32>,
+    live_jh: Option<std::thread::JoinHandle<anyhow::Result<String>>>,
+    live_had_drops: bool,
     meta: PendingDictation,
     duration_ms: u64,
 ) {
@@ -4763,30 +4859,61 @@ async fn process_pipeline(
 
     let t_stt_start = Instant::now();
     let transcript = if use_local {
-        if !local_asr::is_loaded() {
-            emit_status(&app, "processing", Some("Loading local Bengali model...".into()));
-        }
-        let local_lang = cfg.tinyasr_language.clone();
-        let beam = cfg.tinyasr_beam;
-        let low_cpu = cfg.tinyasr_low_cpu;
-        let hotwords = vocabulary.clone();
-        let pcm = pcm_16k_f32;
-        match tokio::task::spawn_blocking(move || {
-            local_asr::transcribe_pcm_16k(&pcm, &local_lang, beam, low_cpu, &hotwords)
-        }).await {
-            Ok(Ok(t)) => t,
-            Ok(Err(e)) => {
-                tracing::error!("TinyASR local STT failed: {e:#}");
-                emit_status(&app, "error", Some(format!("Local ASR: {e:#}")));
-                notify(&app, "Bulbul local transcription failed", &format!("{e:#}"));
-                track_dictation_failed(&app, "stt", &meta.mode);
-                return;
+        // Prefer the already-streaming live Session result when healthy; only
+        // fall back to full-buffer batch decoding if chunks were dropped or
+        // the live session failed/was unavailable.
+        let live_result = if let (Some(jh), false) = (live_jh, live_had_drops) {
+            tokio::task::spawn_blocking(move || jh.join()).await.ok()
+        } else {
+            None
+        };
+
+        match live_result {
+            Some(Ok(Ok(t))) => {
+                tracing::info!(
+                    "tinyasr live session finalized in {}ms ({} chars)",
+                    t_stt_start.elapsed().as_millis(),
+                    t.chars().count()
+                );
+                t
             }
-            Err(je) => {
-                tracing::error!("TinyASR worker panicked/cancelled: {je}");
-                emit_status(&app, "error", Some("Local ASR worker failed.".into()));
-                track_dictation_failed(&app, "stt", &meta.mode);
-                return;
+            other => {
+                if let Some(Ok(Err(ref e))) = other {
+                    tracing::warn!("tinyasr live session errored ({e:#}); falling back to batch");
+                } else if live_had_drops {
+                    tracing::warn!("tinyasr live sink dropped chunks; falling back to batch");
+                }
+                if !local_asr::is_loaded() {
+                    emit_status(&app, "processing", Some("Loading local Bengali model...".into()));
+                }
+                let local_lang = cfg.tinyasr_language.clone();
+                let beam = cfg.tinyasr_beam;
+                let low_cpu = cfg.tinyasr_low_cpu;
+                let hotwords = vocabulary.clone();
+                let pcm = pcm_16k_f32;
+                if pcm.is_empty() {
+                    emit_status(&app, "error", Some("Local ASR fallback had no PCM audio.".into()));
+                    track_dictation_failed(&app, "stt", &meta.mode);
+                    return;
+                }
+                match tokio::task::spawn_blocking(move || {
+                    local_asr::transcribe_pcm_16k(&pcm, &local_lang, beam, low_cpu, &hotwords)
+                }).await {
+                    Ok(Ok(t)) => t,
+                    Ok(Err(e)) => {
+                        tracing::error!("TinyASR local STT failed: {e:#}");
+                        emit_status(&app, "error", Some(format!("Local ASR: {e:#}")));
+                        notify(&app, "Bulbul local transcription failed", &format!("{e:#}"));
+                        track_dictation_failed(&app, "stt", &meta.mode);
+                        return;
+                    }
+                    Err(je) => {
+                        tracing::error!("TinyASR worker panicked/cancelled: {je}");
+                        emit_status(&app, "error", Some("Local ASR worker failed.".into()));
+                        track_dictation_failed(&app, "stt", &meta.mode);
+                        return;
+                    }
+                }
             }
         }
     } else if is_bengali_gemini {

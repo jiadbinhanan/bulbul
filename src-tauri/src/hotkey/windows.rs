@@ -30,7 +30,7 @@ use std::time::{Duration, Instant};
 use super::{HotkeyEvent, ParsedHotkey};
 
 /// How often the release poller checks the dictation hotkey's key state.
-const RELEASE_POLL_MS: u64 = 25;
+const RELEASE_POLL_MS: u64 = 10;
 
 /// Convert our key string to a Windows virtual-key code for
 /// `GetAsyncKeyState`. Mirrors the keys we accept in `key_name_to_code`

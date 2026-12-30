@@ -7,6 +7,7 @@ use cpal::{SampleFormat, Stream, StreamConfig};
 use parking_lot::Mutex;
 use std::io::Cursor;
 use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::mpsc::SyncSender;
 use std::sync::{Arc, OnceLock};
 use std::time::Instant;
 
@@ -18,6 +19,9 @@ use std::time::Instant;
 struct SessionState {
     recording: AtomicBool,
     samples: Mutex<Vec<i16>>,
+    has_live_tx: AtomicBool,
+    live_dropped: AtomicBool,
+    live_tx: Mutex<Option<SyncSender<Vec<i16>>>>,
 }
 
 /// Module-singleton persistent audio. Built once on first use (or at
@@ -94,23 +98,61 @@ impl PersistentAudio {
         let state = Arc::new(SessionState {
             recording: AtomicBool::new(false),
             samples: Mutex::new(Vec::with_capacity((sample_rate as usize) * 4)),
+            has_live_tx: AtomicBool::new(false),
+            live_dropped: AtomicBool::new(false),
+            live_tx: Mutex::new(None),
         });
 
         let err_fn = |err| tracing::error!("audio stream error: {err}");
         let stream = match config.sample_format() {
             SampleFormat::F32 => {
                 let st = state.clone();
+                let ch = channels.max(1) as usize;
                 device.build_input_stream(
                     &stream_config,
                     move |data: &[f32], _| {
                         if !st.recording.load(Ordering::Acquire) {
                             return;
                         }
-                        let mut g = st.samples.lock();
-                        g.reserve(data.len());
-                        for &s in data {
-                            let clamped = s.clamp(-1.0, 1.0);
-                            g.push((clamped * i16::MAX as f32) as i16);
+                        let mut chunk_mono = if st.has_live_tx.load(Ordering::Acquire) {
+                            Vec::with_capacity(data.len() / ch)
+                        } else {
+                            Vec::new()
+                        };
+                        {
+                            let mut g = st.samples.lock();
+                            g.reserve(data.len());
+                            if st.has_live_tx.load(Ordering::Acquire) {
+                                if ch <= 1 {
+                                    for &s in data {
+                                        let v = (s.clamp(-1.0, 1.0) * i16::MAX as f32) as i16;
+                                        g.push(v);
+                                        chunk_mono.push(v);
+                                    }
+                                } else {
+                                    for frame in data.chunks_exact(ch) {
+                                        let mut acc = 0i32;
+                                        for &s in frame {
+                                            let v = (s.clamp(-1.0, 1.0) * i16::MAX as f32) as i16;
+                                            g.push(v);
+                                            acc += v as i32;
+                                        }
+                                        chunk_mono.push((acc / ch as i32) as i16);
+                                    }
+                                }
+                            } else {
+                                for &s in data {
+                                    let clamped = s.clamp(-1.0, 1.0);
+                                    g.push((clamped * i16::MAX as f32) as i16);
+                                }
+                            }
+                        }
+                        if !chunk_mono.is_empty() {
+                            if let Some(tx) = st.live_tx.lock().as_ref() {
+                                if tx.try_send(chunk_mono).is_err() {
+                                    st.live_dropped.store(true, Ordering::Release);
+                                }
+                            }
                         }
                     },
                     err_fn,
@@ -119,6 +161,7 @@ impl PersistentAudio {
             }
             SampleFormat::I16 => {
                 let st = state.clone();
+                let ch = channels.max(1) as usize;
                 device.build_input_stream(
                     &stream_config,
                     move |data: &[i16], _| {
@@ -126,6 +169,25 @@ impl PersistentAudio {
                             return;
                         }
                         st.samples.lock().extend_from_slice(data);
+                        if st.has_live_tx.load(Ordering::Acquire) {
+                            let mono: Vec<i16> = if ch <= 1 {
+                                data.to_vec()
+                            } else {
+                                data.chunks_exact(ch)
+                                    .map(|f| {
+                                        let sum: i32 = f.iter().map(|&s| s as i32).sum();
+                                        (sum / ch as i32) as i16
+                                    })
+                                    .collect()
+                            };
+                            if !mono.is_empty() {
+                                if let Some(tx) = st.live_tx.lock().as_ref() {
+                                    if tx.try_send(mono).is_err() {
+                                        st.live_dropped.store(true, Ordering::Release);
+                                    }
+                                }
+                            }
+                        }
                     },
                     err_fn,
                     None,
@@ -133,17 +195,52 @@ impl PersistentAudio {
             }
             SampleFormat::U16 => {
                 let st = state.clone();
+                let ch = channels.max(1) as usize;
                 device.build_input_stream(
                     &stream_config,
                     move |data: &[u16], _| {
                         if !st.recording.load(Ordering::Acquire) {
                             return;
                         }
-                        let mut g = st.samples.lock();
-                        g.reserve(data.len());
-                        for &s in data {
-                            // u16 silence sits at 32768, not i16::MAX (32767).
-                            g.push((s as i32 - 32768) as i16);
+                        let mut chunk_mono = if st.has_live_tx.load(Ordering::Acquire) {
+                            Vec::with_capacity(data.len() / ch)
+                        } else {
+                            Vec::new()
+                        };
+                        {
+                            let mut g = st.samples.lock();
+                            g.reserve(data.len());
+                            if st.has_live_tx.load(Ordering::Acquire) {
+                                if ch <= 1 {
+                                    for &s in data {
+                                        let v = (s as i32 - 32768) as i16;
+                                        g.push(v);
+                                        chunk_mono.push(v);
+                                    }
+                                } else {
+                                    for frame in data.chunks_exact(ch) {
+                                        let mut acc = 0i32;
+                                        for &s in frame {
+                                            let v = (s as i32 - 32768) as i16;
+                                            g.push(v);
+                                            acc += v as i32;
+                                        }
+                                        chunk_mono.push((acc / ch as i32) as i16);
+                                    }
+                                }
+                            } else {
+                                for &s in data {
+                                    // u16 silence sits at 32768, not i16::MAX (32767).
+                                    g.push((s as i32 - 32768) as i16);
+                                }
+                            }
+                        }
+                        if !chunk_mono.is_empty() {
+                            if let Some(tx) = st.live_tx.lock().as_ref() {
+                                if tx.try_send(chunk_mono).is_err() {
+                                    st.live_dropped.store(true, Ordering::Release);
+                                }
+                            }
                         }
                     },
                     err_fn,
@@ -182,18 +279,32 @@ pub struct Recorder {
 
 impl Recorder {
     pub fn start() -> Result<Self> {
+        Self::start_inner(None)
+    }
+
+    /// Starts recording with an optional non-blocking mono `i16` chunk sink for
+    /// real-time streaming ASR (`TinyASR::Session`). Never blocks the audio thread.
+    pub fn start_with_live_sink(live_tx: SyncSender<Vec<i16>>) -> Result<Self> {
+        Self::start_inner(Some(live_tx))
+    }
+
+    fn start_inner(live_tx: Option<SyncSender<Vec<i16>>>) -> Result<Self> {
         let t0 = Instant::now();
         ensure_built()?;
         let g = slot().lock();
         let pa = g.as_ref().expect("persistent audio present after ensure_built");
         // Reset session state before unpausing so the callback never sees
-        // a stale buffer on its first invocation of the new session.
+        // a stale buffer or sink on its first invocation of the new session.
         pa.state.samples.lock().clear();
+        pa.state.live_dropped.store(false, Ordering::Release);
+        let has_sink = live_tx.is_some();
+        *pa.state.live_tx.lock() = live_tx;
+        pa.state.has_live_tx.store(has_sink, Ordering::Release);
         pa.state.recording.store(true, Ordering::Release);
         let play_started = Instant::now();
         pa.stream.play().context("stream.play")?;
         tracing::debug!(
-            "audio: session start — ensure_built+lock={}µs stream.play={}µs",
+            "audio: session start — ensure_built+lock={}µs stream.play={}µs live_sink={has_sink}",
             play_started.duration_since(t0).as_micros(),
             play_started.elapsed().as_micros(),
         );
@@ -202,6 +313,14 @@ impl Recorder {
             sample_rate: pa.sample_rate,
             channels: pa.channels,
         })
+    }
+
+    pub fn sample_rate(&self) -> u32 {
+        self.sample_rate
+    }
+
+    pub fn live_had_drops(&self) -> bool {
+        self.state.live_dropped.load(Ordering::Acquire)
     }
 
     /// Stop recording and return WAV bytes plus signal metrics.
@@ -223,6 +342,9 @@ impl Recorder {
             let g = slot().lock();
             if let Some(pa) = g.as_ref() {
                 pa.state.recording.store(false, Ordering::Release);
+                pa.state.has_live_tx.store(false, Ordering::Release);
+                // Dropping the sender signals EOF immediately to any live ASR thread.
+                let _ = pa.state.live_tx.lock().take();
                 if let Err(e) = pa.stream.pause() {
                     tracing::warn!("audio: stream.pause failed: {e}");
                 }
