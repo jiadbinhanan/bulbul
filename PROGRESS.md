@@ -204,3 +204,36 @@
 - **Deviations from the prompt:**
   - Replaced `git = "https://github.com/dkaraush/tinyasr"` with local vendoring (`path = "vendor/tinyasr"`) because the upstream Git repo commits **1.3 GB** of `.tzf.gz` files in `models/`, causing Cargo git fetches to stall (>4 min). Also avoided `crates.io` `tinyasr = "0.1.0"` because it is an older **v9 / GPL-3.0-or-later** release lacking `Models::load_file()`, `DEFAULT_CONTEXT_SCORE`, and `set_context_phrases()`.
 - **Ready for next phase?** Yes; ready for Phase 7(a) (Windows Desktop Routing, `audio.rs` `f32` Output, Hotkey Gate, Smart Hybrid Cleanup, Tauri Commands & Settings UI).
+
+## Phase 7(a): Windows Desktop TinyASR Integration, Smart Hybrid Cleanup & Settings UI
+- **Phase / Status:** Phase 7(a) / PASS
+- **Commands run:**
+  - `cargo check --manifest-path "D:\Software Projects\Bulbul\src-tauri\Cargo.toml" --offline`
+  - `cargo test --manifest-path "D:\Software Projects\Bulbul\src-tauri\Cargo.toml" --offline --lib`
+  - `npm run build`
+- **Key output:**
+  - **Audio pipeline (`src-tauri/src/audio.rs`):** Added `finish_with_local_pcm(bool)` and `RecordingResult::pcm_16k_f32` (populated only when local TinyASR mode is active, zero extra allocation in `cloud` mode); handles any native sample rate (`16k`, `44.1k`, `48k`, etc.) via `local_asr::resample_to_16k_f32`.
+  - **Smart Hybrid cleanup (`src-tauri/src/groq.rs` & `local_asr.rs`):** Added `HYBRID_BANGLISH_CLEANUP_PROMPT`, provider helpers (`is_local_provider`, `is_hybrid_provider`, `hybrid_cleaner_order`), `groq::cleanup_with_prompt` (Groq fallback chain + expansion/answer-back guards), `groq::cerebras_cleanup_with_prompt` (Cerebras Cloud OpenAI-compatible fast cleanup), and fixed `groq::post_process` fallback from retired `llama-3.3-70b-versatile` to `CLEANUP_FALLBACK[0]` (`qwen/qwen3.8-27b`).
+  - **Desktop routing & commands (`src-tauri/src/desktop.rs`):**
+    - Updated `DictationPressed` guard so pure offline `tinyasr` works with **zero Groq/Gemini API keys** (checks model pack installation instead).
+    - Wired `process_pipeline` for `cloud` (untouched), `tinyasr` (runs `local_asr::transcribe_pcm_16k` inside `tokio::task::spawn_blocking`, skips English hallucination denylist), and `tinyasr_hybrid` (local raw Bengali -> `run_hybrid_cleanup` preferring `auto` [Cerebras -> Groq -> Gemini] or user override with graceful fallback to raw text).
+    - Registered 6 Tauri commands: `get_local_models_status`, `download_local_model` (streams `"local-model-progress"` events), `cancel_local_model_download`, `delete_local_model`, `import_local_model`, `unload_local_model`.
+    - Added auto-unload on switching back to `cloud`, `"overlay-config-changed"` broadcast, and 60s periodic idle-unload watcher (`tinyasr_idle_unload_secs`).
+  - **Frontend UI (`src/views/SettingsView.jsx`, `src/Overlay.jsx`, `src/App.css`):**
+    - Added desktop **Local Models** pane (Speech Engine selector: `Cloud` / `Offline (TinyASR)` / `Smart Hybrid`, Bengali pack card with live download progress bar, Cancel, Unload RAM, Delete, offline local file Import, Beam `4`/`1`, Low CPU toggle, Idle RAM Unload, Smart Hybrid Cleanup Provider selector).
+    - Exposed optional **Cerebras API key** & live model picker in **Account** pane (reusing existing `list_cerebras_models`).
+    - Added `LOCAL` / `HYBRID` chip & tooltip on `Overlay.jsx` (zero visual change in `cloud` mode).
+  - **Verification:** `cargo check --offline` passed (**0 errors**), **35/35** Rust unit tests passed (`3.25s`), `npm run build` passed (`2.06s`).
+- **Files created or changed:**
+  - `src-tauri/src/audio.rs`
+  - `src-tauri/src/groq.rs`
+  - `src-tauri/src/local_asr.rs`
+  - `src-tauri/src/desktop.rs`
+  - `src/views/SettingsView.jsx`
+  - `src/Overlay.jsx`
+  - `src/App.css`
+  - `PROGRESS.md`
+- **Deviations from the prompt:**
+  - Kept the new **Local Models** pane desktop-only for now (`CATEGORIES`, not `M_SECTIONS`) so Android never invokes unimplemented commands before Phase 7(b) wires `mobile.rs`.
+  - Used a path text input for offline local file import to avoid introducing a new `tauri-plugin-dialog` dependency.
+- **Ready for next phase?** Yes; ready for Phase 7(b) (Android Cross-Compile & Unified IME Integration). Live Windows mic test with the downloaded Bengali TinyASR model can be run anytime in parallel.

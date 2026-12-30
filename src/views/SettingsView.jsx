@@ -4,6 +4,7 @@
 import { useEffect, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 import { invoke } from "@tauri-apps/api/core";
+import { listen } from "@tauri-apps/api/event";
 import { openUrl } from "@tauri-apps/plugin-opener";
 import { applyTheme } from "../theme.js";
 import Combobox from "../components/Combobox.jsx";
@@ -73,6 +74,7 @@ const LANGUAGES = [
 const CATEGORIES = [
   { id: "general", label: "General" },
   { id: "account", label: "Account" },
+  { id: "local_models", label: "Local Models" },
   { id: "cloud", label: "Cloud Sync" },
   { id: "hotkeys", label: "Hotkeys" },
   { id: "personalization", label: "Personalization" },
@@ -498,6 +500,9 @@ export default function SettingsView({
                 setGeminiKeyState={setGeminiKeyState}
               />
             )}
+            {active === "local_models" && (
+              <PaneLocalModels config={config} updateConfig={updateConfig} />
+            )}
             {active === "cloud" && (
               <PaneCloudSync config={config} updateConfig={updateConfig} />
             )}
@@ -638,6 +643,48 @@ function PaneAccount({
   // Google Gemini 3.5 Transcribe handles Bengali (bn-IN) and Banglish Coding (bn-IN-tech)
   // in single-pass SMART mode with custom vocabulary biasing.
 
+  const hasCerebrasKey = !!(config.cerebras_api_key && config.cerebras_api_key.trim().length > 0);
+  const [draftCerebrasKey, setDraftCerebrasKey] = useState(config.cerebras_api_key || "");
+  const [cerebrasState, setCerebrasState] = useState("idle");
+  const [cerebrasError, setCerebrasError] = useState("");
+  const [cerebrasModels, setCerebrasModels] = useState([]);
+
+  useEffect(() => {
+    setDraftCerebrasKey(config.cerebras_api_key || "");
+  }, [config.cerebras_api_key]);
+
+  async function saveCerebrasKey() {
+    const trimmed = draftCerebrasKey.trim();
+    if (!trimmed) {
+      await updateConfig({ ...config, cerebras_api_key: "", cerebras_model: "" });
+      setCerebrasModels([]);
+      setCerebrasState("valid");
+      setCerebrasError("");
+      return;
+    }
+    setCerebrasState("checking");
+    setCerebrasError("");
+    try {
+      const models = await invoke("list_cerebras_models", { apiKey: trimmed });
+      setCerebrasModels(Array.isArray(models) ? models : []);
+      const nextModel =
+        config.cerebras_model && models?.includes(config.cerebras_model)
+          ? config.cerebras_model
+          : models?.includes("gpt-oss-120b")
+            ? "gpt-oss-120b"
+            : models?.[0] || config.cerebras_model || "";
+      await updateConfig({
+        ...config,
+        cerebras_api_key: trimmed,
+        cerebras_model: nextModel,
+      });
+      setCerebrasState("valid");
+    } catch (e) {
+      setCerebrasState("invalid");
+      setCerebrasError(String(e));
+    }
+  }
+
   return (
     <>
       <Row
@@ -713,6 +760,397 @@ function PaneAccount({
           </a>
         </p>
       </Row>
+
+      <Row
+        title="Cerebras API key (optional)"
+        hint={hasCerebrasKey
+          ? "Connected. Ultra-fast cleanup provider for Smart Hybrid (TinyASR) and text transforms."
+          : "Optional ultra-fast LLM cleanup provider for Smart Hybrid (TinyASR) Banglish correction."}
+        stack
+      >
+        <div className="settings-key-row">
+          <input
+            type="password"
+            value={draftCerebrasKey}
+            placeholder="csk-…"
+            onChange={(e) => { setDraftCerebrasKey(e.target.value); setCerebrasState("idle"); }}
+            spellCheck={false}
+            autoComplete="off"
+          />
+          <button
+            className="primary"
+            disabled={(!draftCerebrasKey.trim() && !hasCerebrasKey) || cerebrasState === "checking"}
+            onClick={saveCerebrasKey}
+          >
+            {cerebrasState === "checking"
+              ? "Checking…"
+              : hasCerebrasKey
+                ? (draftCerebrasKey.trim() ? "Update" : "Clear")
+                : "Save"}
+          </button>
+        </div>
+        {hasCerebrasKey && cerebrasModels.length > 0 && (
+          <div style={{ marginTop: 8 }}>
+            <Combobox
+              value={config.cerebras_model || cerebrasModels[0]}
+              options={cerebrasModels.map((id) => ({ code: id, label: id }))}
+              onChange={(v) => updateConfig({ ...config, cerebras_model: v })}
+              width={260}
+              ariaLabel="Cerebras model"
+            />
+          </div>
+        )}
+        {cerebrasState === "valid" && <p className="ok small">Cerebras settings saved.</p>}
+        {cerebrasState === "invalid" && <p className="err small">{cerebrasError}</p>}
+        <p className="muted small">
+          <a
+            href="https://cloud.cerebras.ai/"
+            onClick={(e) => { e.preventDefault(); openUrl("https://cloud.cerebras.ai/"); }}
+          >
+            Get an API key from Cerebras Cloud →
+          </a>
+        </p>
+      </Row>
+    </>
+  );
+}
+
+const STT_PROVIDERS = [
+  { value: "cloud", label: "Cloud", hint: "Default. Gemini 3.5 Transcribe (Bengali/Banglish) & Groq Whisper." },
+  { value: "tinyasr", label: "Offline (TinyASR)", hint: "100% on-device, zero internet, zero API keys required." },
+  { value: "tinyasr_hybrid", label: "Smart Hybrid", hint: "Local TinyASR raw text -> fast Cloud LLM Banglish & punctuation cleanup." },
+];
+
+const HYBRID_CLEANERS = [
+  { code: "auto", label: "Auto (Best available key: Cerebras → Groq → Gemini)" },
+  { code: "groq", label: "Groq (qwen / gpt-oss fallback chain)" },
+  { code: "cerebras", label: "Cerebras (ultra-fast OpenAI-compatible)" },
+  { code: "gemini", label: "Google Gemini (gemini-3.8-flash)" },
+];
+
+const IDLE_UNLOAD_OPTIONS = [
+  { code: "0", label: "Keep warm in RAM" },
+  { code: "300", label: "Unload after 5 min idle" },
+  { code: "900", label: "Unload after 15 min idle" },
+];
+
+function formatBytesMB(bytes) {
+  if (!bytes || bytes <= 0) return "0 MB";
+  return `${(bytes / (1024 * 1024)).toFixed(1)} MB`;
+}
+
+function PaneLocalModels({ config, updateConfig }) {
+  const [models, setModels] = useState([]);
+  const [loadingStatus, setLoadingStatus] = useState(true);
+  const [downloadingPack, setDownloadingPack] = useState(null);
+  const [progress, setProgress] = useState(null);
+  const [actionMsg, setActionMsg] = useState("");
+  const [actionErr, setActionErr] = useState("");
+  const [showImport, setShowImport] = useState(false);
+  const [importFileId, setImportFileId] = useState("bn_asr");
+  const [importPath, setImportPath] = useState("");
+
+  const activeProvider = config.stt_provider || "cloud";
+  const providerMeta = STT_PROVIDERS.find((p) => p.value === activeProvider) || STT_PROVIDERS[0];
+
+  async function refreshStatus() {
+    try {
+      const list = await invoke("get_local_models_status");
+      setModels(Array.isArray(list) ? list : []);
+    } catch (e) {
+      setActionErr(String(e));
+    } finally {
+      setLoadingStatus(false);
+    }
+  }
+
+  useEffect(() => {
+    refreshStatus();
+    const un = listen("local-model-progress", (e) => {
+      const p = e.payload;
+      if (!p) return;
+      setProgress(p);
+      if (p.stage === "complete" || p.stage === "cancelled" || p.stage === "error") {
+        setDownloadingPack(null);
+        refreshStatus();
+      }
+    });
+    return () => {
+      un.then((f) => f());
+    };
+  }, []);
+
+  async function handleDownload(packId) {
+    setActionErr("");
+    setActionMsg("");
+    setDownloadingPack(packId);
+    setProgress({ pack_id: packId, stage: "downloading", percent: 0, bytes_done: 0, bytes_total: null });
+    try {
+      await invoke("download_local_model", { packId });
+      setActionMsg("Bengali TinyASR model installed and ready for offline use.");
+      await refreshStatus();
+    } catch (e) {
+      const msg = String(e);
+      if (/cancel/i.test(msg)) setActionMsg("Download cancelled.");
+      else setActionErr(msg);
+    } finally {
+      setDownloadingPack(null);
+    }
+  }
+
+  async function handleCancel() {
+    try {
+      await invoke("cancel_local_model_download");
+    } catch (e) {
+      setActionErr(String(e));
+    }
+  }
+
+  async function handleUnload() {
+    setActionErr("");
+    setActionMsg("");
+    try {
+      const didUnload = await invoke("unload_local_model");
+      setActionMsg(didUnload ? "Model unloaded from RAM." : "Model was not loaded.");
+      await refreshStatus();
+    } catch (e) {
+      setActionErr(String(e));
+    }
+  }
+
+  async function handleDelete(packId) {
+    if (!window.confirm("Delete downloaded TinyASR Bengali model files from disk?")) return;
+    setActionErr("");
+    setActionMsg("");
+    try {
+      await invoke("delete_local_model", { packId });
+      setActionMsg("Model files deleted.");
+      await refreshStatus();
+    } catch (e) {
+      setActionErr(String(e));
+    }
+  }
+
+  async function handleImport(packId) {
+    if (!importPath.trim()) return;
+    setActionErr("");
+    setActionMsg("");
+    try {
+      await invoke("import_local_model", {
+        packId,
+        fileId: importFileId,
+        sourcePath: importPath.trim(),
+      });
+      setImportPath("");
+      setActionMsg("Local model file imported successfully.");
+      await refreshStatus();
+    } catch (e) {
+      setActionErr(String(e));
+    }
+  }
+
+  const bnPack = models.find((m) => m.pack_id === "bn");
+
+  return (
+    <>
+      <Row title="Speech engine" hint={providerMeta.hint} stack>
+        <div className="segmented">
+          {STT_PROVIDERS.map((p) => (
+            <button
+              key={p.value}
+              type="button"
+              className={`segmented-btn ${activeProvider === p.value ? "selected" : ""}`}
+              onClick={() => updateConfig({ ...config, stt_provider: p.value })}
+            >
+              {p.label}
+            </button>
+          ))}
+        </div>
+      </Row>
+
+      <Row
+        title="On-device Bengali model"
+        hint="TinyASR INT4 (bn.tzf + silero_vad.onnx). Stored locally outside WebDAV sync."
+        stack
+      >
+        <div className="local-model-card">
+          {loadingStatus ? (
+            <p className="muted small">Checking local model status…</p>
+          ) : bnPack ? (
+            <>
+              <div className="local-model-head">
+                <div>
+                  <div className="local-model-title">{bnPack.display_name}</div>
+                  <div className="muted small">
+                    {bnPack.installed
+                      ? `Installed (${formatBytesMB(bnPack.total_bytes)} on disk)`
+                      : `Download size: ~${formatBytesMB(bnPack.approx_download_bytes)}`}
+                  </div>
+                </div>
+                <span
+                  className={`local-badge ${
+                    bnPack.corrupt
+                      ? "error"
+                      : bnPack.loaded_in_ram
+                        ? "loaded"
+                        : bnPack.installed
+                          ? "ready"
+                          : "missing"
+                  }`}
+                >
+                  {bnPack.corrupt
+                    ? "Corrupt"
+                    : bnPack.loaded_in_ram
+                      ? "In RAM"
+                      : bnPack.installed
+                        ? "Ready"
+                        : "Not installed"}
+                </span>
+              </div>
+
+              {downloadingPack === bnPack.pack_id && progress && (
+                <div className="local-model-progress-wrap">
+                  <div className="local-model-progress-bar">
+                    <div
+                      className="local-model-progress-fill"
+                      style={{ width: `${Math.min(100, Math.max(0, progress.percent || 0))}%` }}
+                    />
+                  </div>
+                  <div className="muted small">
+                    {progress.stage === "downloading"
+                      ? `Downloading ${progress.filename || ""}… ${Math.round(progress.percent || 0)}%`
+                      : progress.message || progress.stage}
+                  </div>
+                </div>
+              )}
+
+              <div className="local-model-actions">
+                {downloadingPack === bnPack.pack_id ? (
+                  <button type="button" onClick={handleCancel}>Cancel download</button>
+                ) : (
+                  <button
+                    type="button"
+                    className="primary"
+                    onClick={() => handleDownload(bnPack.pack_id)}
+                  >
+                    {bnPack.installed ? "Re-download" : `Download (~${formatBytesMB(bnPack.approx_download_bytes)})`}
+                  </button>
+                )}
+                {bnPack.loaded_in_ram && (
+                  <button type="button" onClick={handleUnload}>Unload RAM</button>
+                )}
+                {bnPack.installed && downloadingPack !== bnPack.pack_id && (
+                  <button type="button" onClick={() => handleDelete(bnPack.pack_id)}>Delete</button>
+                )}
+                <button type="button" onClick={() => setShowImport((v) => !v)}>
+                  {showImport ? "Hide import" : "Import local file"}
+                </button>
+              </div>
+
+              {showImport && (
+                <div className="local-model-import">
+                  <select
+                    value={importFileId}
+                    onChange={(e) => setImportFileId(e.target.value)}
+                    aria-label="Model file type"
+                  >
+                    <option value="bn_asr">bn.tzf / bn.tzf.gz</option>
+                    <option value="silero_vad">silero_vad.onnx / .gz</option>
+                  </select>
+                  <input
+                    type="text"
+                    value={importPath}
+                    placeholder="Full path to local .tzf, .onnx, or .gz file"
+                    onChange={(e) => setImportPath(e.target.value)}
+                    spellCheck={false}
+                  />
+                  <button
+                    type="button"
+                    disabled={!importPath.trim()}
+                    onClick={() => handleImport(bnPack.pack_id)}
+                  >
+                    Import
+                  </button>
+                </div>
+              )}
+
+              <div className="muted small" style={{ marginTop: 8, wordBreak: "break-all" }}>
+                Folder: <code>{bnPack.models_dir}</code>
+              </div>
+            </>
+          ) : (
+            <p className="muted small">No local model packs available.</p>
+          )}
+        </div>
+        {actionMsg && <p className="ok small">{actionMsg}</p>}
+        {actionErr && <p className="err small">{actionErr}</p>}
+        <p className="muted small" style={{ marginTop: 6 }}>
+          Pure offline mode works with zero internet or API keys. For mixed Banglish technical terms
+          (e.g., <code>React component</code>, <code>API endpoint</code>, <code>git commit</code>),
+          switch to <strong>Smart Hybrid</strong> mode.
+        </p>
+      </Row>
+
+      {activeProvider === "tinyasr_hybrid" && (
+        <Row
+          title="Smart Hybrid cleanup provider"
+          hint="Cleans raw local Bengali text (Banglish casing, punctuation, fillers) with automatic fallback to raw local text if offline."
+        >
+          <Combobox
+            value={config.smart_hybrid_cleaner_provider || "auto"}
+            options={HYBRID_CLEANERS}
+            onChange={(v) => updateConfig({ ...config, smart_hybrid_cleaner_provider: v })}
+            width={240}
+            ariaLabel="Smart Hybrid cleanup provider"
+          />
+        </Row>
+      )}
+
+      {activeProvider !== "cloud" && (
+        <>
+          <Row
+            title="Decoding accuracy (beam)"
+            hint="Beam 4 gives better accuracy; Beam 1 (greedy) is faster on older CPUs."
+          >
+            <div className="segmented" style={{ width: 220 }}>
+              <button
+                type="button"
+                className={`segmented-btn ${(config.tinyasr_beam ?? 4) >= 4 ? "selected" : ""}`}
+                onClick={() => updateConfig({ ...config, tinyasr_beam: 4 })}
+              >
+                Accurate (4)
+              </button>
+              <button
+                type="button"
+                className={`segmented-btn ${(config.tinyasr_beam ?? 4) < 4 ? "selected" : ""}`}
+                onClick={() => updateConfig({ ...config, tinyasr_beam: 1 })}
+              >
+                Fast (1)
+              </button>
+            </div>
+          </Row>
+
+          <ToggleRow
+            title="Low CPU mode"
+            hint="Forces greedy decoding to minimize CPU and battery usage."
+            checked={config.tinyasr_low_cpu === true}
+            onChange={(v) => updateConfig({ ...config, tinyasr_low_cpu: v })}
+          />
+
+          <Row
+            title="Idle RAM unload"
+            hint="Automatically release TinyASR weights (~100 MB) from RAM after inactivity."
+          >
+            <Combobox
+              value={String(config.tinyasr_idle_unload_secs ?? 0)}
+              options={IDLE_UNLOAD_OPTIONS}
+              onChange={(v) => updateConfig({ ...config, tinyasr_idle_unload_secs: Number(v) })}
+              width={210}
+              ariaLabel="Idle RAM unload"
+            />
+          </Row>
+        </>
+      )}
     </>
   );
 }
@@ -1612,6 +2050,21 @@ function CategoryIcon({ id }) {
       return (
         <svg {...props}>
           <path d="M21 2l-2 2m-7.61 7.61a5.5 5.5 0 1 1-7.778 7.778 5.5 5.5 0 0 1 7.777-7.777zm0 0L15.5 7.5m0 0l3 3L22 7l-3-3m-3.5 3.5L19 4" />
+        </svg>
+      );
+    case "local_models":
+      return (
+        <svg {...props}>
+          <rect x="4" y="4" width="16" height="16" rx="2" />
+          <rect x="9" y="9" width="6" height="6" />
+          <line x1="9" y1="2" x2="9" y2="4" />
+          <line x1="15" y1="2" x2="15" y2="4" />
+          <line x1="9" y1="20" x2="9" y2="22" />
+          <line x1="15" y1="20" x2="15" y2="22" />
+          <line x1="2" y1="9" x2="4" y2="9" />
+          <line x1="2" y1="15" x2="4" y2="15" />
+          <line x1="20" y1="9" x2="22" y2="9" />
+          <line x1="20" y1="15" x2="22" y2="15" />
         </svg>
       );
     case "hotkeys":

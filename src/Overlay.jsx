@@ -52,6 +52,7 @@ export default function Overlay() {
   const [status, setStatus] = useState({ state: "idle", message: null });
   const [hovered, setHovered] = useState(false);
   const [lang, setLang] = useState("auto");
+  const [sttProvider, setSttProvider] = useState("cloud");
   const [langOpen, setLangOpen] = useState(false);
   const [contextModes, setContextModes] = useState([]);
   const [activeModeId, setActiveModeId] = useState(1);
@@ -83,6 +84,7 @@ export default function Overlay() {
     invoke("get_config")
       .then((cfg) => {
         setLang(cfg.language || "auto");
+        setSttProvider(cfg.stt_provider || "cloud");
         setDockAnchor(cfg.overlay_position || "bottom-center");
         setActiveModeId(cfg.active_context_mode_id || 1);
       })
@@ -108,16 +110,21 @@ export default function Overlay() {
         try {
           const cfg = await invoke("get_config");
           setLang(cfg.language || "auto");
+          setSttProvider(cfg.stt_provider || "cloud");
         } catch {}
       }
     });
     const un3 = listen("overlay-position-changed", (e) => setDockAnchor(e.payload));
     const un4 = listen("overlay-drag-zone", (e) => setDragZone(e.payload));
+    const un5 = listen("overlay-config-changed", (e) => {
+      if (typeof e.payload === "string") setSttProvider(e.payload);
+    });
     return () => {
       un1.then((f) => f());
       un2.then((f) => f());
       un3.then((f) => f());
       un4.then((f) => f());
+      un5.then((f) => f());
     };
   }, []);
 
@@ -271,13 +278,23 @@ export default function Overlay() {
         {showSatellites && (
           <button
             className={`sat lang-btn ${langOpen ? "open" : ""}`}
-            title="Change language"
+            title={
+              sttProvider === "tinyasr"
+                ? "Engine: Offline TinyASR (bn)"
+                : sttProvider === "tinyasr_hybrid"
+                  ? "Engine: Smart Hybrid (TinyASR + LLM)"
+                  : "Change language"
+            }
             onClick={() => {
               setLangOpen((v) => !v);
               setModeOpen(false);
             }}
           >
-            {langDisplay(lang)}
+            {sttProvider === "tinyasr"
+              ? "LOCAL"
+              : sttProvider === "tinyasr_hybrid"
+                ? "HYBRID"
+                : langDisplay(lang)}
           </button>
         )}
 

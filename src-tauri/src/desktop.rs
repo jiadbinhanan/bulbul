@@ -1243,6 +1243,7 @@ fn save_config(
         prev_mouse_mode,
         prev_mouse_button,
         prev_overlay_position,
+        prev_stt_provider,
     ) = {
         let cfg = state.config.lock();
         (
@@ -1257,6 +1258,7 @@ fn save_config(
             cfg.mouse_mode,
             cfg.mouse_button.clone(),
             cfg.overlay_position.clone(),
+            cfg.stt_provider.clone(),
         )
     };
     config::save(&new_cfg).map_err(|e| format!("{e:#}"))?;
@@ -1271,7 +1273,15 @@ fn save_config(
     let next_mode = new_cfg.mode.as_str().to_string();
     let next_telemetry = new_cfg.telemetry_enabled;
     let next_style = new_cfg.style_enabled;
+    let next_stt_provider = new_cfg.stt_provider.clone();
     *state.config.lock() = new_cfg;
+
+    if prev_stt_provider != next_stt_provider {
+        if !local_asr::is_local_provider(&next_stt_provider) {
+            local_asr::unload();
+        }
+        let _ = app.emit("overlay-config-changed", &next_stt_provider);
+    }
 
     // Telemetry: emit one event per actual change so dashboards can count
     // which knobs people actually turn. We never send the value (e.g. the
@@ -1435,6 +1445,92 @@ async fn list_cerebras_models(api_key: String) -> Result<Vec<String>, String> {
     groq::list_cerebras_models(api_key.trim())
         .await
         .map_err(|e| format!("{e:#}"))
+}
+
+// ─────────── Local On-Device TinyASR Model Manager Commands ───────────
+
+#[tauri::command]
+fn get_local_models_status() -> Result<Vec<model_manager::LocalModelStatus>, String> {
+    let loaded_id = local_asr::loaded_pack_id();
+    let mut statuses = Vec::with_capacity(model_manager::MODEL_PACKS.len());
+    for pack in model_manager::MODEL_PACKS {
+        let is_loaded = loaded_id.as_deref() == Some(pack.id);
+        let st = model_manager::pack_status(pack.id, is_loaded)
+            .map_err(|e| format!("{e:#}"))?;
+        statuses.push(st);
+    }
+    Ok(statuses)
+}
+
+#[tauri::command]
+async fn download_local_model(
+    app: AppHandle,
+    pack_id: String,
+) -> Result<model_manager::InstalledPackRecord, String> {
+    // Unload before overwriting an installed pack so Windows never hits file locks.
+    if local_asr::loaded_pack_id().as_deref() == Some(pack_id.trim()) {
+        local_asr::unload();
+    }
+    let app_cb = app.clone();
+    let res = model_manager::download_pack(&pack_id, move |progress| {
+        let _ = app_cb.emit("local-model-progress", &progress);
+    })
+    .await;
+
+    if let Err(ref e) = res {
+        let err_msg = format!("{e:#}");
+        let stage = if err_msg.to_lowercase().contains("cancel") {
+            "cancelled"
+        } else {
+            "error"
+        };
+        let _ = app.emit(
+            "local-model-progress",
+            &model_manager::ModelDownloadProgress {
+                pack_id: pack_id.clone(),
+                file_id: pack_id.clone(),
+                filename: String::new(),
+                stage: stage.to_string(),
+                bytes_done: 0,
+                bytes_total: None,
+                percent: 0.0,
+                message: Some(err_msg.clone()),
+            },
+        );
+    }
+    res.map_err(|e| format!("{e:#}"))
+}
+
+#[tauri::command]
+fn cancel_local_model_download() -> Result<(), String> {
+    model_manager::request_cancel();
+    Ok(())
+}
+
+#[tauri::command]
+fn delete_local_model(pack_id: String) -> Result<(), String> {
+    if local_asr::loaded_pack_id().as_deref() == Some(pack_id.trim()) {
+        local_asr::unload();
+    }
+    model_manager::delete_pack(&pack_id).map_err(|e| format!("{e:#}"))
+}
+
+#[tauri::command]
+fn import_local_model(
+    pack_id: String,
+    file_id: String,
+    source_path: String,
+) -> Result<model_manager::InstalledFileMeta, String> {
+    if local_asr::loaded_pack_id().as_deref() == Some(pack_id.trim()) {
+        local_asr::unload();
+    }
+    model_manager::import_local_file(&pack_id, &file_id, Path::new(source_path.trim()))
+        .map_err(|e| format!("{e:#}"))
+}
+
+#[tauri::command]
+fn unload_local_model() -> Result<bool, String> {
+    Ok(local_asr::unload())
 }
 
 /// Mark the first-run wizard as finished and persist. Called whether the
@@ -3293,6 +3389,12 @@ pub fn run() {
             save_config,
             validate_api_key,
             list_cerebras_models,
+            get_local_models_status,
+            download_local_model,
+            cancel_local_model_download,
+            delete_local_model,
+            import_local_model,
+            unload_local_model,
             complete_onboarding,
             inpage_hotkey,
             track_event,
@@ -3594,6 +3696,25 @@ pub fn run() {
             // be fixed by editing bulbultypes.xyz/models.json, not shipping
             // a release. See model_config.rs.
             model_config::spawn_model_config_watcher(handle.clone());
+
+            // Periodic idle-unload check for local TinyASR weights (no-op when
+            // `tinyasr_idle_unload_secs == 0`, the desktop default).
+            {
+                let idle_handle = handle.clone();
+                tauri::async_runtime::spawn(async move {
+                    loop {
+                        tokio::time::sleep(Duration::from_secs(60)).await;
+                        let secs = idle_handle
+                            .state::<AppState>()
+                            .config
+                            .lock()
+                            .tinyasr_idle_unload_secs;
+                        if secs > 0 {
+                            local_asr::unload_if_idle(Duration::from_secs(secs));
+                        }
+                    }
+                });
+            }
 
             // Telemetry boot. The opt-in toggle is per-call, but we always
             // start the periodic flush so any track() calls that happen
@@ -3969,27 +4090,48 @@ fn spawn_orchestrator(handle: AppHandle, rx: std::sync::mpsc::Receiver<HotkeyEve
                     }
                     let cfg_arc = handle.state::<AppState>().config.clone();
                     let cfg = cfg_arc.lock().clone();
-                    let is_bengali_gemini = cfg.language == "bn-IN" || cfg.language == "bn-IN-tech";
-                    if is_bengali_gemini {
-                        if !cfg.has_gemini_key() {
+                    let use_local = local_asr::is_local_provider(&cfg.stt_provider);
+                    if use_local {
+                        match local_asr::pack_id_for_lang(&cfg.tinyasr_language) {
+                            Ok(pack_id) if model_manager::is_pack_installed(pack_id) => {}
+                            Ok(pack_id) => {
+                                let msg = format!("Download the '{pack_id}' TinyASR model in Settings ▸ Local Models first.");
+                                emit_status(&handle, "error", Some(msg.clone()));
+                                notify(&handle, "Bulbul Local Model", &msg);
+                                show_settings(&handle);
+                                continue;
+                            }
+                            Err(e) => {
+                                let msg = format!("{e:#}");
+                                emit_status(&handle, "error", Some(msg.clone()));
+                                notify(&handle, "Bulbul Local Model", &msg);
+                                show_settings(&handle);
+                                continue;
+                            }
+                        }
+                    } else {
+                        let is_bengali_gemini = cfg.language == "bn-IN" || cfg.language == "bn-IN-tech";
+                        if is_bengali_gemini {
+                            if !cfg.has_gemini_key() {
+                                emit_status(
+                                    &handle,
+                                    "error",
+                                    Some("Set your Gemini API key in Settings first.".into()),
+                                );
+                                notify(&handle, "Bulbul", "Set your Gemini API key in Settings first.");
+                                show_settings(&handle);
+                                continue;
+                            }
+                        } else if !cfg.has_api_key() {
                             emit_status(
                                 &handle,
                                 "error",
-                                Some("Set your Gemini API key in Settings first.".into()),
+                                Some("Set your Groq API key in Settings first.".into()),
                             );
-                            notify(&handle, "Bulbul", "Set your Gemini API key in Settings first.");
+                            notify(&handle, "Bulbul", "Set your Groq API key in Settings first.");
                             show_settings(&handle);
                             continue;
                         }
-                    } else if !cfg.has_api_key() {
-                        emit_status(
-                            &handle,
-                            "error",
-                            Some("Set your Groq API key in Settings first.".into()),
-                        );
-                        notify(&handle, "Bulbul", "Set your Groq API key in Settings first.");
-                        show_settings(&handle);
-                        continue;
                     }
                     let cleanup_mode = if matches!(evt, HotkeyEvent::PolishDictationPressed) {
                         CleanupMode::Polished
@@ -4050,7 +4192,8 @@ fn spawn_orchestrator(handle: AppHandle, rx: std::sync::mpsc::Receiver<HotkeyEve
                         emit_status(&handle, "idle", Some("Too short, ignored.".into()));
                         continue;
                     }
-                    let result = match rec.finish() {
+                    let need_local_pcm = local_asr::is_local_provider(&cfg.stt_provider);
+                    let result = match rec.finish_with_local_pcm(need_local_pcm) {
                         Ok(r) => r,
                         Err(e) => {
                             tracing::error!("encoding WAV failed: {e:#}");
@@ -4087,8 +4230,9 @@ fn spawn_orchestrator(handle: AppHandle, rx: std::sync::mpsc::Receiver<HotkeyEve
                     let handle_for_task = handle.clone();
                     let wav = result.wav;
                     let opus = result.opus;
+                    let pcm_16k_f32 = result.pcm_16k_f32;
                     tauri::async_runtime::spawn(async move {
-                        process_pipeline(handle_for_task, cfg, wav, opus, meta, duration_ms).await;
+                        process_pipeline(handle_for_task, cfg, wav, opus, pcm_16k_f32, meta, duration_ms).await;
                     });
                 }
                 HotkeyEvent::TransformTriggered(transform_id) => {
@@ -4458,11 +4602,93 @@ fn format_corrections(pairs: &[(String, String)]) -> Option<String> {
     ))
 }
 
+/// Runs fast Banglish & punctuation cleanup on a raw local TinyASR transcript
+/// using the user's configured cleanup provider (`smart_hybrid_cleaner_provider`:
+/// "auto" | "cerebras" | "groq" | "gemini") with graceful fallback to raw text.
+async fn run_hybrid_cleanup(
+    cfg: &Config,
+    transcript: &str,
+    vocabulary: &[String],
+) -> (String, String, String, u64) {
+    let order = local_asr::hybrid_cleaner_order(
+        &cfg.smart_hybrid_cleaner_provider,
+        cfg.has_cerebras_key(),
+        cfg.has_api_key(),
+        cfg.has_gemini_key(),
+    );
+    if order.is_empty() {
+        tracing::info!("hybrid cleanup: no cloud API key configured; keeping raw TinyASR text");
+        return (transcript.to_string(), String::new(), String::new(), 0);
+    }
+
+    let mut prompt = local_asr::HYBRID_BANGLISH_CLEANUP_PROMPT.to_string();
+    if !vocabulary.is_empty() {
+        let terms: Vec<&str> = vocabulary
+            .iter()
+            .map(|s| s.trim())
+            .filter(|s| !s.is_empty())
+            .take(80)
+            .collect();
+        if !terms.is_empty() {
+            prompt.push_str("\nPriority vocabulary spellings: ");
+            prompt.push_str(&terms.join(", "));
+        }
+    }
+
+    let t0 = Instant::now();
+    for prov in order {
+        let res = match prov {
+            "cerebras" => groq::cerebras_cleanup_with_prompt(cfg, &prompt, transcript).await,
+            "groq" => groq::cleanup_with_prompt(cfg, &prompt, transcript).await,
+            "gemini" => {
+                gemini::post_process(
+                    cfg,
+                    "gemini-3.8-flash",
+                    &prompt,
+                    transcript,
+                    Some("minimal"),
+                )
+                .await
+            }
+            _ => continue,
+        };
+        match res {
+            Ok(out) if !out.trim().is_empty() => {
+                let model_used = match prov {
+                    "cerebras" => {
+                        let m = cfg.cerebras_model.trim();
+                        if m.is_empty() {
+                            groq::DEFAULT_CEREBRAS_MODEL.to_string()
+                        } else {
+                            m.to_string()
+                        }
+                    }
+                    "groq" => cfg.chat_model.clone(),
+                    "gemini" => "gemini-3.8-flash".to_string(),
+                    _ => prov.to_string(),
+                };
+                return (
+                    out.trim().to_string(),
+                    prov.to_string(),
+                    model_used,
+                    t0.elapsed().as_millis() as u64,
+                );
+            }
+            Ok(_) => tracing::warn!("hybrid cleanup via {prov} returned empty output; trying next"),
+            Err(e) => tracing::warn!("hybrid cleanup via {prov} failed ({e:#}); trying next"),
+        }
+    }
+
+    tracing::warn!("hybrid cleanup: all configured providers failed; keeping raw TinyASR text");
+    (transcript.to_string(), String::new(), String::new(), t0.elapsed().as_millis() as u64)
+}
+
 async fn process_pipeline(
     app: AppHandle,
     cfg: Config,
     wav: Vec<u8>,
     opus: Vec<u8>,
+    pcm_16k_f32: Vec<f32>,
     meta: PendingDictation,
     duration_ms: u64,
 ) {
@@ -4522,17 +4748,48 @@ async fn process_pipeline(
         .map(|m| m.default_phase1_mode.as_str())
         .unwrap_or("smart");
 
-    let is_bengali_gemini = cfg.language == "bn-IN" || cfg.language == "bn-IN-tech";
+    let use_local = local_asr::is_local_provider(&cfg.stt_provider);
+    let use_hybrid = local_asr::is_hybrid_provider(&cfg.stt_provider);
+    let is_bengali_gemini = !use_local && (cfg.language == "bn-IN" || cfg.language == "bn-IN-tech");
     let is_coding = cfg.language == "bn-IN-tech" || context_mode.as_ref().map(|m| m.name.to_lowercase().contains("code")).unwrap_or(false);
 
-    let mut model_used = if is_bengali_gemini {
+    let mut model_used = if use_local {
+        "bn.tzf".to_string()
+    } else if is_bengali_gemini {
         "gemini-3.5-transcribe".to_string()
     } else {
         "whisper-large-v3".to_string()
     };
 
     let t_stt_start = Instant::now();
-    let transcript = if is_bengali_gemini {
+    let transcript = if use_local {
+        if !local_asr::is_loaded() {
+            emit_status(&app, "processing", Some("Loading local Bengali model...".into()));
+        }
+        let local_lang = cfg.tinyasr_language.clone();
+        let beam = cfg.tinyasr_beam;
+        let low_cpu = cfg.tinyasr_low_cpu;
+        let hotwords = vocabulary.clone();
+        let pcm = pcm_16k_f32;
+        match tokio::task::spawn_blocking(move || {
+            local_asr::transcribe_pcm_16k(&pcm, &local_lang, beam, low_cpu, &hotwords)
+        }).await {
+            Ok(Ok(t)) => t,
+            Ok(Err(e)) => {
+                tracing::error!("TinyASR local STT failed: {e:#}");
+                emit_status(&app, "error", Some(format!("Local ASR: {e:#}")));
+                notify(&app, "Bulbul local transcription failed", &format!("{e:#}"));
+                track_dictation_failed(&app, "stt", &meta.mode);
+                return;
+            }
+            Err(je) => {
+                tracing::error!("TinyASR worker panicked/cancelled: {je}");
+                emit_status(&app, "error", Some("Local ASR worker failed.".into()));
+                track_dictation_failed(&app, "stt", &meta.mode);
+                return;
+            }
+        }
+    } else if is_bengali_gemini {
         let app_fb = app.clone();
         let fallback_cb = move |failed_model: &str, next_model: &str, status: u16| {
             let failed_short = gemini::short_model_name(failed_model);
@@ -4585,9 +4842,17 @@ async fn process_pipeline(
     let t_stt_ms = t_stt_start.elapsed().as_millis() as u64;
     tracing::debug!("raw transcript: {transcript} (model={model_used})");
 
-    let provider_name = if is_bengali_gemini { "gemini" } else { "groq" };
+    let provider_name = if use_local {
+        "tinyasr"
+    } else if is_bengali_gemini {
+        "gemini"
+    } else {
+        "groq"
+    };
     let model_name = &model_used;
-    let language_codes = if is_bengali_gemini {
+    let language_codes = if use_local {
+        vec![cfg.tinyasr_language.clone()]
+    } else if is_bengali_gemini {
         vec!["bn-IN".to_string(), "en-IN".to_string()]
     } else {
         vec![cfg.language.clone()]
@@ -4605,7 +4870,7 @@ async fn process_pipeline(
         t_stt_ms,
     ).unwrap_or(0);
 
-    if transcript.trim().is_empty() || (!is_bengali_gemini && groq::is_likely_hallucination(&transcript)) {
+    if transcript.trim().is_empty() || (!use_local && !is_bengali_gemini && groq::is_likely_hallucination(&transcript)) {
         tracing::info!("dropping empty or likely-hallucinated transcript: {transcript:?}");
         let _ = db::log_dictation_with_hits(
             &db,
@@ -4678,6 +4943,28 @@ async fn process_pipeline(
                 (transcript.clone(), p2_latency_ms)
             }
         }
+    } else if use_hybrid {
+        emit_status(&app, "processing", Some("Cleaning up transcript...".into()));
+        let (hy_out, hy_prov, hy_model, hy_ms) =
+            run_hybrid_cleanup(&cfg, &transcript, &vocabulary).await;
+        if !hy_prov.is_empty() && hy_out != transcript {
+            let _ = db::save_post_process_try(
+                &db,
+                &recording_id,
+                transcription_try_id,
+                "Smart Hybrid Banglish Cleanup",
+                &hy_prov,
+                &hy_model,
+                None,
+                local_asr::HYBRID_BANGLISH_CLEANUP_PROMPT,
+                &hy_out,
+                hy_ms,
+            );
+        }
+        (hy_out, hy_ms)
+    } else if use_local {
+        // Pure offline TinyASR: no cloud cleanup network call.
+        (transcript.clone(), 0u64)
     } else if is_bengali_gemini {
         // Gemini 3.5 Transcribe in SMART mode performs disfluency removal,
         // punctuation, and capitalization in a single pass. We bypass the

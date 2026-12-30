@@ -206,6 +206,14 @@ impl Recorder {
 
     /// Stop recording and return WAV bytes plus signal metrics.
     pub fn finish(self) -> Result<RecordingResult> {
+        self.finish_with_local_pcm(false)
+    }
+
+    /// Stop recording and return WAV/Opus bytes plus optional normalized
+    /// 16 kHz mono f32 PCM samples for on-device ASR (`TinyASR`).
+    /// When `include_local_pcm` is false (Cloud mode), zero extra allocation
+    /// or resampling work is performed.
+    pub fn finish_with_local_pcm(self, include_local_pcm: bool) -> Result<RecordingResult> {
         // Stop the cpal callback from accepting more samples, then pause
         // the WASAPI stream so the mic-indicator goes back to "off"
         // between dictations. We drain the session buffer afterwards
@@ -290,6 +298,14 @@ impl Recorder {
             );
         }
 
+        // Optional normalized 16 kHz mono f32 buffer for local TinyASR (handles
+        // any native mic sample rate including 44.1 kHz, 48 kHz, and 16 kHz).
+        let pcm_16k_f32 = if include_local_pcm {
+            crate::local_asr::resample_to_16k_f32(&normalized, self.sample_rate)
+        } else {
+            Vec::new()
+        };
+
         // Resample to 16 kHz — Whisper's internal rate, so we're not throwing
         // away anything by doing it locally with a proper anti-alias filter
         // instead of uploading the full-rate WAV and letting Whisper downsample
@@ -330,6 +346,7 @@ impl Recorder {
         Ok(RecordingResult {
             wav: buf.into_inner(),
             opus,
+            pcm_16k_f32,
             peak_dbfs,
             rms_dbfs,
             max_window_rms_dbfs,
@@ -350,6 +367,8 @@ impl Recorder {
 pub struct RecordingResult {
     pub wav: Vec<u8>,
     pub opus: Vec<u8>,
+    /// Populated only when `finish_with_local_pcm(true)` is called (TinyASR modes).
+    pub pcm_16k_f32: Vec<f32>,
     pub peak_dbfs: f32,
     pub rms_dbfs: f32,
     /// RMS of the loudest 30 ms window in the clip. This is what the

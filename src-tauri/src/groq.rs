@@ -1008,7 +1008,7 @@ struct ModelEntry {
     id: String,
 }
 
-/// Runs a Phase 2 LLM post-processing pass using Groq models (e.g. llama-3.3-70b-versatile, qwen-2.5-32b).
+/// Runs a Phase 2 LLM post-processing pass using Groq models (e.g. `qwen/qwen3.8-27b`).
 pub async fn post_process(
     cfg: &Config,
     model: &str,
@@ -1021,7 +1021,7 @@ pub async fn post_process(
     }
 
     let model_name = if model.trim().is_empty() {
-        "llama-3.3-70b-versatile"
+        CLEANUP_FALLBACK[0]
     } else {
         model.trim()
     };
@@ -1042,7 +1042,7 @@ pub async fn post_process(
             },
         ],
         temperature: 0.3,
-        reasoning_effort: None,
+        reasoning_effort: reasoning_effort_for(model_name),
         max_tokens: Some(2000),
     };
 
@@ -1068,5 +1068,143 @@ pub async fn post_process(
         .unwrap_or_default();
 
     Ok(strip_reasoning(&text).trim().to_string())
+}
+
+/// Runs custom-prompt cleanup over Groq's fast fallback chain
+/// (`chat_model` -> `qwen/qwen3.8-27b` -> `gpt-oss-20b` -> `gpt-oss-120b`),
+/// enforcing the same anti-expansion and answer-back guards as `cleanup()`.
+pub async fn cleanup_with_prompt(
+    cfg: &Config,
+    system_prompt: &str,
+    transcript: &str,
+) -> Result<String> {
+    if !cfg.has_api_key() {
+        return Err(anyhow!("Groq API key not set"));
+    }
+    if transcript.trim().is_empty() {
+        return Ok(String::new());
+    }
+
+    let user_content = format!("Raw transcript:\n{transcript}");
+    let client = shared_client();
+    let url = format!("{BASE_URL}/chat/completions");
+    let chain = cleanup_chain(cfg);
+    let mut last_err = anyhow!("no Groq cleanup models available");
+
+    for model in &chain {
+        let model = model.as_str();
+        let request = ChatRequest {
+            model,
+            messages: vec![
+                ChatMessage { role: "system", content: system_prompt.to_string() },
+                ChatMessage { role: "user", content: user_content.clone() },
+            ],
+            temperature: 0.2,
+            reasoning_effort: reasoning_effort_for(model),
+            max_tokens: Some(600),
+        };
+        let make = || {
+            client
+                .post(url.as_str())
+                .bearer_auth(cfg.groq_api_key.trim())
+                .json(&request)
+        };
+        let body = match send_once(make).await {
+            Ok(b) => b,
+            Err(e) => {
+                tracing::warn!("hybrid groq cleanup: {model} failed ({e:#}); trying next");
+                last_err = e;
+                continue;
+            }
+        };
+        let parsed: ChatResponse = match serde_json::from_str(&body) {
+            Ok(p) => p,
+            Err(e) => {
+                last_err = anyhow!("parsing Groq hybrid cleanup body: {e}");
+                continue;
+            }
+        };
+        let raw_out = parsed
+            .choices
+            .into_iter()
+            .next()
+            .map(|c| c.message.content)
+            .unwrap_or_default();
+        let cleaned = strip_reasoning(&raw_out);
+        if cleaned.is_empty() {
+            last_err = anyhow!("Groq hybrid cleanup returned empty text");
+            continue;
+        }
+        let raw_words = transcript.split_whitespace().count();
+        let cleaned_words = cleaned.split_whitespace().count();
+        if cleaned_words > raw_words.max(8) * 2 || looks_like_answer_back(&cleaned, transcript) {
+            tracing::warn!("hybrid groq cleanup guard tripped ({model}); keeping raw transcript");
+            return Ok(transcript.trim().to_string());
+        }
+        return Ok(cleaned);
+    }
+
+    Err(last_err)
+}
+
+/// Runs fast custom-prompt cleanup / post-processing on Cerebras Cloud
+/// (OpenAI-compatible endpoint) using the user's configured Cerebras key & model.
+pub async fn cerebras_cleanup_with_prompt(
+    cfg: &Config,
+    system_prompt: &str,
+    transcript: &str,
+) -> Result<String> {
+    let key = cfg.cerebras_api_key.trim();
+    if key.is_empty() {
+        return Err(anyhow!("Cerebras API key not set"));
+    }
+    if transcript.trim().is_empty() {
+        return Ok(String::new());
+    }
+
+    let model = {
+        let m = cfg.cerebras_model.trim();
+        if m.is_empty() { DEFAULT_CEREBRAS_MODEL } else { m }
+    };
+    let client = shared_client();
+    let url = format!("{CEREBRAS_BASE_URL}/chat/completions");
+    let request = ChatRequest {
+        model,
+        messages: vec![
+            ChatMessage { role: "system", content: system_prompt.to_string() },
+            ChatMessage { role: "user", content: format!("Raw transcript:\n{transcript}") },
+        ],
+        temperature: 0.2,
+        reasoning_effort: reasoning_effort_for(model),
+        max_tokens: Some(600),
+    };
+    let make = || {
+        client
+            .post(url.as_str())
+            .bearer_auth(key)
+            .json(&request)
+    };
+    let body = send_once(make)
+        .await
+        .context("sending hybrid cleanup request to Cerebras")?;
+    let parsed: ChatResponse = serde_json::from_str(&body)
+        .with_context(|| format!("parsing Cerebras cleanup response: {body}"))?;
+    let raw_out = parsed
+        .choices
+        .into_iter()
+        .next()
+        .map(|c| c.message.content)
+        .unwrap_or_default();
+    let cleaned = strip_reasoning(&raw_out);
+    if cleaned.is_empty() {
+        return Err(anyhow!("Cerebras cleanup returned empty text"));
+    }
+    let raw_words = transcript.split_whitespace().count();
+    let cleaned_words = cleaned.split_whitespace().count();
+    if cleaned_words > raw_words.max(8) * 2 || looks_like_answer_back(&cleaned, transcript) {
+        tracing::warn!("hybrid cerebras cleanup guard tripped ({model}); keeping raw transcript");
+        return Ok(transcript.trim().to_string());
+    }
+    Ok(cleaned)
 }
 

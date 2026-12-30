@@ -1457,6 +1457,116 @@ kbd {
   line-height: 1.4;
 }
 
+/* ─────────── Local TinyASR Model Manager ─────────── */
+
+.local-model-card {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  padding: 12px 14px;
+  background: var(--field);
+  border: 1px solid var(--border-strong);
+  border-radius: 10px;
+}
+
+.local-model-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+}
+
+.local-model-title {
+  font-size: 13.5px;
+  font-weight: 600;
+  color: var(--text);
+}
+
+.local-badge {
+  display: inline-flex;
+  align-items: center;
+  padding: 3px 9px;
+  border-radius: 999px;
+  font-size: 11px;
+  font-weight: 600;
+  letter-spacing: 0.02em;
+  border: 1px solid var(--border-strong);
+  color: var(--text-muted);
+  background: var(--surface);
+  white-space: nowrap;
+}
+
+.local-badge.ready {
+  color: #1f8a70;
+  border-color: rgba(31, 138, 112, 0.35);
+  background: rgba(31, 138, 112, 0.12);
+}
+
+.local-badge.loaded {
+  color: #0b7ea8;
+  border-color: rgba(11, 126, 168, 0.38);
+  background: rgba(11, 126, 168, 0.14);
+}
+
+.local-badge.error {
+  color: var(--danger, #e64545);
+  border-color: rgba(230, 69, 69, 0.4);
+  background: rgba(230, 69, 69, 0.12);
+}
+
+.local-model-progress-wrap {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+
+.local-model-progress-bar {
+  width: 100%;
+  height: 7px;
+  border-radius: 999px;
+  background: var(--surface);
+  overflow: hidden;
+  border: 1px solid var(--border);
+}
+
+.local-model-progress-fill {
+  height: 100%;
+  border-radius: 999px;
+  background: #5ec8c0;
+  transition: width 160ms ease;
+}
+
+.local-model-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  align-items: center;
+}
+
+.local-model-import {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  align-items: center;
+  padding-top: 8px;
+  border-top: 1px solid var(--border);
+}
+
+.local-model-import select,
+.local-model-import input {
+  background: var(--surface);
+  border: 1px solid var(--border-strong);
+  border-radius: 6px;
+  color: var(--text);
+  padding: 6px 8px;
+  font-size: 12px;
+}
+
+.local-model-import input {
+  flex: 1;
+  min-width: 180px;
+}
+
 .plus {
   color: var(--text-dim);
   margin: 0 2px;
