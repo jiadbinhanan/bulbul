@@ -112,6 +112,10 @@ object BulbulConfig {
     fun language(context: Context): String =
         read(context)?.optString("language", "auto").orEmpty().ifBlank { "auto" }
 
+    /// STT engine provider ("cloud" | "tinyasr" | "tinyasr_hybrid").
+    fun sttProvider(context: Context): String =
+        read(context)?.optString("stt_provider", "cloud").orEmpty().ifBlank { "cloud" }
+
     /// Whether the per-app Style feature is on (Style page master toggle).
     /// Defaults true to match the desktop Config default.
     fun styleEnabled(context: Context): Boolean =

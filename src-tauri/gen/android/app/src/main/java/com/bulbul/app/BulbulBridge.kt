@@ -17,7 +17,8 @@ data class ProcessAudioOptions(
     val phase2Provider: String? = null,
     val phase2Model: String? = null,
     val thinkingLevel: String? = null,
-    val selectedText: String? = null
+    val selectedText: String? = null,
+    val sttProvider: String? = null
 ) {
     fun toJson(): String {
         val obj = JSONObject()
@@ -31,6 +32,7 @@ data class ProcessAudioOptions(
         phase2Model?.let { obj.put("phase2_model", it) }
         thinkingLevel?.let { obj.put("thinking_level", it) }
         selectedText?.let { obj.put("selected_text", it) }
+        sttProvider?.let { obj.put("stt_provider", it) }
         return obj.toString()
     }
 }
@@ -196,11 +198,42 @@ object BulbulBridge {
     external fun getContextModes(): String
 
     /**
+     * Returns JSON status of a local TinyASR model pack (e.g. "bn").
+     */
+    @JvmStatic
+    external fun getLocalModelStatus(packId: String): String
+
+    /**
+     * Releases loaded TinyASR weights from RAM immediately (e.g. onTrimMemory).
+     */
+    @JvmStatic
+    external fun unloadLocalModel(): Boolean
+
+    /**
      * Triggers bidirectional WebDAV cloud sync manually via the Rust core.
      * Returns status message.
      */
     @JvmStatic
     external fun syncWebdav(): String
+
+    fun isLocalModelInstalled(packId: String = "bn"): Boolean {
+        return try {
+            val obj = JSONObject(getLocalModelStatus(packId))
+            obj.optBoolean("installed", false)
+        } catch (t: Throwable) {
+            Log.w(TAG, "isLocalModelInstalled check failed", t)
+            false
+        }
+    }
+
+    fun safeUnloadLocalModel(): Boolean {
+        return try {
+            unloadLocalModel()
+        } catch (t: Throwable) {
+            Log.w(TAG, "unloadLocalModel failed", t)
+            false
+        }
+    }
 
     // Helper functions for easy Kotlin consumption
     fun fetchRecentRecordings(limit: Int = 20): List<HistoryItem> {

@@ -4,6 +4,7 @@
 package com.bulbul.app
 
 import android.Manifest
+import android.content.ComponentCallbacks2
 import android.content.Context
 import android.content.Intent
 import android.content.pm.PackageManager
@@ -203,6 +204,7 @@ class BulbulInputMethodService : InputMethodService(),
     private val audioAmplitudeState = mutableFloatStateOf(0f)
     private val activeContextModeId = mutableLongStateOf(1L)
     private val activeLanguage = mutableStateOf("auto")
+    private val activeSttProvider = mutableStateOf("cloud")
     private val statusMessage = mutableStateOf<String?>(null)
 
     // Milestone 5: Ribbon Overrides
@@ -231,6 +233,7 @@ class BulbulInputMethodService : InputMethodService(),
         recorder = AudioRecorder(this)
         activeLanguage.value = BulbulConfig.language(this)
         activeContextModeId.longValue = BulbulConfig.activeContextModeId(this)
+        activeSttProvider.value = BulbulConfig.sttProvider(this)
         loadDataFromRust()
         Log.i(TAG, "BulbulInputMethodService created")
     }
@@ -241,8 +244,18 @@ class BulbulInputMethodService : InputMethodService(),
         lifecycleRegistry.handleLifecycleEvent(Lifecycle.Event.ON_RESUME)
         activeLanguage.value = BulbulConfig.language(this)
         activeContextModeId.longValue = BulbulConfig.activeContextModeId(this)
+        activeSttProvider.value = BulbulConfig.sttProvider(this)
         updateSelectedText()
         loadDataFromRust()
+    }
+
+    override fun onTrimMemory(level: Int) {
+        super.onTrimMemory(level)
+        if (level >= ComponentCallbacks2.TRIM_MEMORY_RUNNING_LOW ||
+            level >= ComponentCallbacks2.TRIM_MEMORY_BACKGROUND
+        ) {
+            BulbulBridge.safeUnloadLocalModel()
+        }
     }
 
     override fun onWindowHidden() {
@@ -329,6 +342,7 @@ class BulbulInputMethodService : InputMethodService(),
                         audioAmplitude = audioAmplitudeState.floatValue,
                         contextModeId = activeContextModeId.longValue,
                         language = activeLanguage.value,
+                        sttProvider = activeSttProvider.value,
                         phase1Mode = phase1ModeState.value,
                         vocabEnabled = vocabEnabledState.value,
                         activeVocabProfileId = activeVocabProfileIdState.value,
@@ -352,6 +366,30 @@ class BulbulInputMethodService : InputMethodService(),
                         },
                         onLanguageSelected = { lang ->
                             activeLanguage.value = lang
+                        },
+                        onSttProviderSelected = { provider ->
+                            if (provider != "cloud") {
+                                serviceScope.launch(Dispatchers.IO) {
+                                    val installed = BulbulBridge.isLocalModelInstalled("bn")
+                                    withContext(Dispatchers.Main) {
+                                        if (installed) {
+                                            activeSttProvider.value = provider
+                                        } else {
+                                            activeSttProvider.value = "cloud"
+                                            Toast.makeText(
+                                                this@BulbulInputMethodService,
+                                                "Download Bengali TinyASR model in app Settings first.",
+                                                Toast.LENGTH_SHORT
+                                            ).show()
+                                        }
+                                    }
+                                }
+                            } else {
+                                activeSttProvider.value = "cloud"
+                                serviceScope.launch(Dispatchers.IO) {
+                                    BulbulBridge.safeUnloadLocalModel()
+                                }
+                            }
                         },
                         onPhase1ModeToggle = {
                             phase1ModeState.value = if (phase1ModeState.value == "smart") "verbatim" else "smart"
@@ -452,6 +490,7 @@ class BulbulInputMethodService : InputMethodService(),
 
         val selected = selectedTextState.value
         val lang = activeLanguage.value
+        val sttProv = activeSttProvider.value
         val modeId = activeContextModeId.longValue
         val p1 = phase1ModeState.value
         val vEnabled = vocabEnabledState.value
@@ -490,7 +529,8 @@ class BulbulInputMethodService : InputMethodService(),
             phase2Enabled = p2Enabled,
             phase2Provider = p2Prov,
             phase2Model = p2Model,
-            selectedText = if (selected.isNotBlank()) selected else null
+            selectedText = if (selected.isNotBlank()) selected else null,
+            sttProvider = sttProv
         )
 
         serviceScope.launch {
@@ -791,6 +831,7 @@ fun BulbulKeyboardScreen(
     audioAmplitude: Float,
     contextModeId: Long,
     language: String,
+    sttProvider: String,
     phase1Mode: String,
     vocabEnabled: Boolean,
     activeVocabProfileId: Long?,
@@ -807,6 +848,7 @@ fun BulbulKeyboardScreen(
     onCharTap: (String) -> Unit,
     onContextModeSelected: (Long) -> Unit,
     onLanguageSelected: (String) -> Unit,
+    onSttProviderSelected: (String) -> Unit,
     onPhase1ModeToggle: () -> Unit,
     onVocabToggle: () -> Unit,
     onVocabProfileSelected: (Long?) -> Unit,
@@ -847,6 +889,7 @@ fun BulbulKeyboardScreen(
                 onToggleDeckMode = onToggleDeckMode,
                 contextModeId = contextModeId,
                 language = language,
+                sttProvider = sttProvider,
                 phase1Mode = phase1Mode,
                 vocabEnabled = vocabEnabled,
                 activeVocabProfileId = activeVocabProfileId,
@@ -855,6 +898,7 @@ fun BulbulKeyboardScreen(
                 contextModes = contextModes,
                 onContextModeSelected = onContextModeSelected,
                 onLanguageSelected = onLanguageSelected,
+                onSttProviderSelected = onSttProviderSelected,
                 onPhase1ModeToggle = onPhase1ModeToggle,
                 onVocabToggle = onVocabToggle,
                 onVocabProfileSelected = onVocabProfileSelected,
@@ -947,6 +991,7 @@ private fun LiveControlRibbon(
     onToggleDeckMode: () -> Unit,
     contextModeId: Long,
     language: String,
+    sttProvider: String,
     phase1Mode: String,
     vocabEnabled: Boolean,
     activeVocabProfileId: Long?,
@@ -955,6 +1000,7 @@ private fun LiveControlRibbon(
     contextModes: List<ContextModeItem>,
     onContextModeSelected: (Long) -> Unit,
     onLanguageSelected: (String) -> Unit,
+    onSttProviderSelected: (String) -> Unit,
     onPhase1ModeToggle: () -> Unit,
     onVocabToggle: () -> Unit,
     onVocabProfileSelected: (Long?) -> Unit,
@@ -965,6 +1011,13 @@ private fun LiveControlRibbon(
     var langMenuExpanded by remember { mutableStateOf(false) }
     var vocabMenuExpanded by remember { mutableStateOf(false) }
     var p2MenuExpanded by remember { mutableStateOf(false) }
+    var engineMenuExpanded by remember { mutableStateOf(false) }
+
+    val activeEngineLabel = when (sttProvider) {
+        "tinyasr" -> "Offline"
+        "tinyasr_hybrid" -> "Hybrid"
+        else -> "Cloud"
+    }
 
     val activeModeName = contextModes.find { it.id == contextModeId }?.name
         ?: DEFAULT_CONTEXT_MODES.find { it.id == contextModeId }?.title
@@ -1230,6 +1283,50 @@ private fun LiveControlRibbon(
                             langMenuExpanded = false
                         },
                         trailingIcon = if (code == language) {
+                            { Icon(Icons.Default.Check, contentDescription = null, tint = MaterialTheme.colorScheme.primary) }
+                        } else null
+                    )
+                }
+            }
+        }
+
+        // 5b. STT Engine Selector Pill (Cloud / Offline TinyASR / Smart Hybrid)
+        Box {
+            FilterChip(
+                selected = sttProvider != "cloud",
+                onClick = { engineMenuExpanded = true },
+                label = { Text("Engine: $activeEngineLabel", fontSize = 11.sp, fontWeight = FontWeight.SemiBold) },
+                colors = FilterChipDefaults.filterChipColors(
+                    selectedContainerColor = MaterialTheme.colorScheme.secondaryContainer,
+                    selectedLabelColor = MaterialTheme.colorScheme.onSecondaryContainer,
+                    containerColor = MaterialTheme.colorScheme.surfaceVariant,
+                    labelColor = MaterialTheme.colorScheme.onSurfaceVariant
+                ),
+                border = null,
+                shape = RoundedCornerShape(14.dp)
+            )
+
+            DropdownMenu(
+                expanded = engineMenuExpanded,
+                onDismissRequest = { engineMenuExpanded = false }
+            ) {
+                listOf(
+                    "cloud" to "Cloud (Gemini / Groq)",
+                    "tinyasr" to "Offline (TinyASR bn)",
+                    "tinyasr_hybrid" to "Smart Hybrid (TinyASR + LLM)"
+                ).forEach { (code, label) ->
+                    DropdownMenuItem(
+                        text = {
+                            Text(
+                                label,
+                                fontWeight = if (code == sttProvider) FontWeight.Bold else FontWeight.Normal
+                            )
+                        },
+                        onClick = {
+                            onSttProviderSelected(code)
+                            engineMenuExpanded = false
+                        },
+                        trailingIcon = if (code == sttProvider) {
                             { Icon(Icons.Default.Check, contentDescription = null, tint = MaterialTheme.colorScheme.primary) }
                         } else null
                     )

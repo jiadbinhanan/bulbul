@@ -87,7 +87,8 @@ const CATEGORIES = [
 // inside so the list reads as a menu, not a wall of controls.
 const M_SECTIONS = [
   { id: "general", label: "General", hint: "Cleanup mode, language, appearance" },
-  { id: "account", label: "Account", hint: "Your Groq and Gemini API keys" },
+  { id: "account", label: "Account", hint: "Your Groq, Gemini & Cerebras API keys" },
+  { id: "local_models", label: "Local Models", hint: "On-device TinyASR Bengali & Smart Hybrid" },
   { id: "cloud", label: "Cloud Sync", hint: "WebDAV backup, storage quota & 1-click recovery" },
   { id: "overlay", label: "Overlay", hint: "Dictation bubble opacity and size" },
   { id: "personalization", label: "Personalization", hint: "Your name and cleanup preferences" },
@@ -374,6 +375,8 @@ export default function SettingsView({
               setGeminiKeyState={setGeminiKeyState}
             />
           );
+        case "local_models":
+          return <PaneLocalModels config={config} updateConfig={updateConfig} />;
         case "cloud":
           return <PaneCloudSync config={config} updateConfig={updateConfig} />;
         case "overlay":

@@ -30,9 +30,13 @@ mod config;
 mod db;
 mod gemini;
 mod groq;
+mod local_asr;
 mod model_config;
+mod model_manager;
 pub mod opus_encoder;
 pub mod webdav;
+
+use tauri::Emitter;
 
 use std::time::Instant;
 use base64::{engine::general_purpose::STANDARD as BASE64, Engine as _};
@@ -80,6 +84,9 @@ fn save_config(app: tauri::AppHandle, new_cfg: Config) -> Result<(), String> {
     let dir = app.path().app_data_dir().map_err(|e| e.to_string())?;
     config::set_android_app_dir(dir.clone());
     std::fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
+    if !local_asr::is_local_provider(&new_cfg.stt_provider) {
+        local_asr::unload();
+    }
     let path = dir.join(MOBILE_CONFIG_FILE);
     let json = serde_json::to_string_pretty(&new_cfg).map_err(|e| e.to_string())?;
     std::fs::write(path, json).map_err(|e| e.to_string())
@@ -2297,6 +2304,113 @@ async fn get_webdav_sync_status(
     }
 }
 
+#[tauri::command]
+async fn list_cerebras_models(api_key: String) -> Result<Vec<String>, String> {
+    groq::list_cerebras_models(api_key.trim())
+        .await
+        .map_err(|e| format!("{e:#}"))
+}
+
+// ---------- Local On-Device TinyASR Model Manager Commands ----------
+
+#[tauri::command]
+fn get_local_models_status(
+    app: tauri::AppHandle,
+) -> Result<Vec<model_manager::LocalModelStatus>, String> {
+    if let Ok(dir) = app.path().app_data_dir() {
+        config::set_android_app_dir(dir);
+    }
+    let loaded_id = local_asr::loaded_pack_id();
+    let mut statuses = Vec::with_capacity(model_manager::MODEL_PACKS.len());
+    for pack in model_manager::MODEL_PACKS {
+        let is_loaded = loaded_id.as_deref() == Some(pack.id);
+        let st = model_manager::pack_status(pack.id, is_loaded)
+            .map_err(|e| format!("{e:#}"))?;
+        statuses.push(st);
+    }
+    Ok(statuses)
+}
+
+#[tauri::command]
+async fn download_local_model(
+    app: tauri::AppHandle,
+    pack_id: String,
+) -> Result<model_manager::InstalledPackRecord, String> {
+    if let Ok(dir) = app.path().app_data_dir() {
+        config::set_android_app_dir(dir);
+    }
+    if local_asr::loaded_pack_id().as_deref() == Some(pack_id.trim()) {
+        local_asr::unload();
+    }
+    let app_cb = app.clone();
+    let res = model_manager::download_pack(&pack_id, move |progress| {
+        let _ = app_cb.emit("local-model-progress", &progress);
+    })
+    .await;
+
+    if let Err(ref e) = res {
+        let err_msg = format!("{e:#}");
+        let stage = if err_msg.to_lowercase().contains("cancel") {
+            "cancelled"
+        } else {
+            "error"
+        };
+        let _ = app.emit(
+            "local-model-progress",
+            &model_manager::ModelDownloadProgress {
+                pack_id: pack_id.clone(),
+                file_id: pack_id.clone(),
+                filename: String::new(),
+                stage: stage.to_string(),
+                bytes_done: 0,
+                bytes_total: None,
+                percent: 0.0,
+                message: Some(err_msg.clone()),
+            },
+        );
+    }
+    res.map_err(|e| format!("{e:#}"))
+}
+
+#[tauri::command]
+fn cancel_local_model_download() -> Result<(), String> {
+    model_manager::request_cancel();
+    Ok(())
+}
+
+#[tauri::command]
+fn delete_local_model(app: tauri::AppHandle, pack_id: String) -> Result<(), String> {
+    if let Ok(dir) = app.path().app_data_dir() {
+        config::set_android_app_dir(dir);
+    }
+    if local_asr::loaded_pack_id().as_deref() == Some(pack_id.trim()) {
+        local_asr::unload();
+    }
+    model_manager::delete_pack(&pack_id).map_err(|e| format!("{e:#}"))
+}
+
+#[tauri::command]
+fn import_local_model(
+    app: tauri::AppHandle,
+    pack_id: String,
+    file_id: String,
+    source_path: String,
+) -> Result<model_manager::InstalledFileMeta, String> {
+    if let Ok(dir) = app.path().app_data_dir() {
+        config::set_android_app_dir(dir);
+    }
+    if local_asr::loaded_pack_id().as_deref() == Some(pack_id.trim()) {
+        local_asr::unload();
+    }
+    model_manager::import_local_file(&pack_id, &file_id, std::path::Path::new(source_path.trim()))
+        .map_err(|e| format!("{e:#}"))
+}
+
+#[tauri::command]
+fn unload_local_model() -> Result<bool, String> {
+    Ok(local_asr::unload())
+}
+
 #[derive(Debug, serde::Deserialize, Default)]
 pub struct ProcessAudioOptions {
     pub language: Option<String>,
@@ -2309,6 +2423,7 @@ pub struct ProcessAudioOptions {
     pub phase2_model: Option<String>,
     pub thinking_level: Option<String>,
     pub selected_text: Option<String>,
+    pub stt_provider: Option<String>,
 }
 
 #[derive(Debug, serde::Serialize, Default)]
@@ -2345,6 +2460,66 @@ fn wrap_pcm_as_wav(pcm: &[u8], sample_rate: u32) -> Vec<u8> {
     wav.extend_from_slice(&data_len.to_le_bytes());
     wav.extend_from_slice(pcm);
     wav
+}
+
+async fn run_hybrid_cleanup_mobile(
+    cfg: &Config,
+    transcript: &str,
+    vocabulary: &[String],
+) -> (String, String, String, u64) {
+    let order = local_asr::hybrid_cleaner_order(
+        &cfg.smart_hybrid_cleaner_provider,
+        cfg.has_cerebras_key(),
+        cfg.has_api_key(),
+        cfg.has_gemini_key(),
+    );
+    if order.is_empty() {
+        tracing::info!("android hybrid cleanup: no cloud API key set; keeping raw TinyASR text");
+        return (transcript.to_string(), String::new(), String::new(), 0);
+    }
+
+    let mut prompt = local_asr::HYBRID_BANGLISH_CLEANUP_PROMPT.to_string();
+    if !vocabulary.is_empty() {
+        let terms: Vec<&str> = vocabulary
+            .iter()
+            .map(|s| s.trim())
+            .filter(|s| !s.is_empty())
+            .take(80)
+            .collect();
+        if !terms.is_empty() {
+            prompt.push_str("\nPriority vocabulary spellings: ");
+            prompt.push_str(&terms.join(", "));
+        }
+    }
+
+    let t0 = Instant::now();
+    for prov in order {
+        let res = match prov {
+            "cerebras" => groq::cerebras_cleanup_with_prompt(cfg, &prompt, transcript).await,
+            "groq" => groq::cleanup_with_prompt(cfg, &prompt, transcript).await,
+            "gemini" => {
+                gemini::post_process(cfg, "gemini-3.8-flash", &prompt, transcript, Some("minimal")).await
+            }
+            _ => continue,
+        };
+        match res {
+            Ok(out) if !out.trim().is_empty() => {
+                let model_used = match prov {
+                    "cerebras" => {
+                        let m = cfg.cerebras_model.trim();
+                        if m.is_empty() { groq::DEFAULT_CEREBRAS_MODEL.to_string() } else { m.to_string() }
+                    }
+                    "groq" => cfg.chat_model.clone(),
+                    "gemini" => "gemini-3.8-flash".to_string(),
+                    _ => prov.to_string(),
+                };
+                return (out.trim().to_string(), prov.to_string(), model_used, t0.elapsed().as_millis() as u64);
+            }
+            Ok(_) => tracing::warn!("android hybrid cleanup via {prov} returned empty; trying next"),
+            Err(e) => tracing::warn!("android hybrid cleanup via {prov} failed ({e:#}); trying next"),
+        }
+    }
+    (transcript.to_string(), String::new(), String::new(), t0.elapsed().as_millis() as u64)
 }
 
 async fn process_android_audio(
@@ -2464,23 +2639,62 @@ async fn process_android_audio(
         &cfg.language
     };
 
-    let is_bengali_gemini = lang == "bn" || lang == "bn-IN" || lang == "bn-IN-tech" || lang == "auto";
+    let requested_provider = opts
+        .stt_provider
+        .as_deref()
+        .filter(|s| !s.trim().is_empty())
+        .unwrap_or(&cfg.stt_provider);
+    let use_local = local_asr::is_local_provider(requested_provider);
+    let use_hybrid = local_asr::is_hybrid_provider(requested_provider);
+
+    let is_bengali_gemini = !use_local && (lang == "bn" || lang == "bn-IN" || lang == "bn-IN-tech" || lang == "auto");
     let is_coding = lang == "bn-IN-tech" || context_mode.as_ref().map(|m| m.name.to_lowercase().contains("code")).unwrap_or(false);
     let phase1_mode = opts.phase1_mode.as_deref()
         .unwrap_or_else(|| context_mode.as_ref().map(|m| m.default_phase1_mode.as_str()).unwrap_or("smart"));
 
     let has_gemini = !cfg.gemini_api_key.trim().is_empty();
     let has_groq = !cfg.groq_api_key.trim().is_empty();
-    let use_gemini = is_bengali_gemini || (!has_groq && has_gemini);
+    let use_gemini = !use_local && (is_bengali_gemini || (!has_groq && has_gemini));
 
     let t_stt_start = Instant::now();
-    let mut model_used = if use_gemini {
+    let mut model_used = if use_local {
+        "bn.tzf".to_string()
+    } else if use_gemini {
         "gemini-3.5-transcribe".to_string()
     } else {
         "whisper-large-v3".to_string()
     };
 
-    let transcript = if use_gemini {
+    let transcript = if use_local {
+        // TinyASR v10 accepts one explicit language (never "auto").
+        let local_lang = match local_asr::normalize_tinyasr_lang(lang) {
+            Ok(l) => l.to_string(),
+            Err(_) => cfg.tinyasr_language.clone(),
+        };
+        let pcm_f32 = local_asr::resample_to_16k_f32(&samples, sample_rate);
+        let beam = cfg.tinyasr_beam;
+        let low_cpu = cfg.tinyasr_low_cpu;
+        let hotwords = vocabulary.clone();
+        match tokio::task::spawn_blocking(move || {
+            local_asr::transcribe_pcm_16k(&pcm_f32, &local_lang, beam, low_cpu, &hotwords)
+        }).await {
+            Ok(Ok(t)) => t,
+            Ok(Err(e)) => {
+                tracing::error!("Android TinyASR failed: {e:#}");
+                return ProcessAudioResult {
+                    recording_id,
+                    ..Default::default()
+                };
+            }
+            Err(je) => {
+                tracing::error!("Android TinyASR worker failed: {je}");
+                return ProcessAudioResult {
+                    recording_id,
+                    ..Default::default()
+                };
+            }
+        }
+    } else if use_gemini {
         match gemini::transcribe_with_fallback(
             &cfg,
             primary_audio,
@@ -2561,8 +2775,16 @@ async fn process_android_audio(
 
     let t_stt_ms = t_stt_start.elapsed().as_millis() as u64;
 
-    let provider_name = if is_bengali_gemini { "gemini" } else { "groq" };
-    let language_codes = if is_bengali_gemini {
+    let provider_name = if use_local {
+        "tinyasr"
+    } else if is_bengali_gemini {
+        "gemini"
+    } else {
+        "groq"
+    };
+    let language_codes = if use_local {
+        vec![cfg.tinyasr_language.clone()]
+    } else if is_bengali_gemini {
         vec!["bn-IN".to_string(), "en-IN".to_string()]
     } else {
         vec![lang.to_string()]
@@ -2580,7 +2802,7 @@ async fn process_android_audio(
         t_stt_ms,
     ).unwrap_or(0);
 
-    if transcript.trim().is_empty() || (!is_bengali_gemini && groq::is_likely_hallucination(&transcript)) {
+    if transcript.trim().is_empty() || (!use_local && !is_bengali_gemini && groq::is_likely_hallucination(&transcript)) {
         return ProcessAudioResult {
             recording_id,
             transcription_try_id,
@@ -2597,7 +2819,7 @@ async fn process_android_audio(
         let meta_prompt = "You are an expert editor. Follow the user's spoken instruction to transform the input text. Output ONLY the transformed text without preamble or quotes.";
         let input_content = format!("User Instruction: {}\n\nInput Text:\n{}", transcript, sel);
         let provider = opts.phase2_provider.as_deref().unwrap_or("gemini");
-        let model = opts.phase2_model.as_deref().unwrap_or("gemini-2.5-flash");
+        let model = opts.phase2_model.as_deref().unwrap_or("gemini-3.8-flash");
         let t_p2 = Instant::now();
 
         let p2_res = if provider.to_lowercase() == "gemini" {
@@ -2637,7 +2859,7 @@ async fn process_android_audio(
                 .unwrap_or("gemini");
             let model = opts.phase2_model.as_deref()
                 .or_else(|| cm.map(|m| m.phase2_model.as_str()))
-                .unwrap_or("gemini-2.5-flash");
+                .unwrap_or("gemini-3.8-flash");
             let think = opts.thinking_level.as_deref()
                 .or_else(|| cm.and_then(|m| m.thinking_level.as_deref()));
             let prompt = cm.map(|m| m.system_prompt.as_str()).unwrap_or("Clean up and format this text nicely.");
@@ -2668,6 +2890,25 @@ async fn process_android_audio(
                     post_process_try_id = Some(pid);
                     phase2_processed_text = out;
                 }
+            }
+        } else if use_hybrid {
+            let (hy_out, hy_prov, hy_model, hy_ms) =
+                run_hybrid_cleanup_mobile(&cfg, &transcript, &vocabulary).await;
+            if !hy_prov.is_empty() && hy_out != transcript {
+                let pid = db::save_post_process_try(
+                    &db,
+                    &recording_id,
+                    transcription_try_id,
+                    "Smart Hybrid Banglish Cleanup",
+                    &hy_prov,
+                    &hy_model,
+                    None,
+                    local_asr::HYBRID_BANGLISH_CLEANUP_PROMPT,
+                    &hy_out,
+                    hy_ms,
+                ).unwrap_or(0);
+                post_process_try_id = Some(pid);
+                phase2_processed_text = hy_out;
             }
         }
     }
@@ -3073,6 +3314,33 @@ pub mod jni_bridge {
     }
 
     #[no_mangle]
+    pub extern "system" fn Java_com_bulbul_app_BulbulBridge_getLocalModelStatus(
+        mut env: JNIEnv,
+        _class: JClass,
+        pack_id: JString,
+    ) -> jstring {
+        let id: String = env
+            .get_string(&pack_id)
+            .map(|s| s.into())
+            .unwrap_or_else(|_| model_manager::BENGALI_PACK_ID.to_string());
+        let is_loaded = local_asr::loaded_pack_id().as_deref() == Some(id.as_str());
+        let json_str = match model_manager::pack_status(&id, is_loaded) {
+            Ok(st) => serde_json::to_string(&st).unwrap_or_else(|_| "{}".to_string()),
+            Err(_) => "{}".to_string(),
+        };
+        let out = env.new_string(&json_str).unwrap_or_else(|_| env.new_string("{}").unwrap());
+        out.into_raw()
+    }
+
+    #[no_mangle]
+    pub extern "system" fn Java_com_bulbul_app_BulbulBridge_unloadLocalModel(
+        _env: JNIEnv,
+        _class: JClass,
+    ) -> jboolean {
+        if local_asr::unload() { 1 } else { 0 }
+    }
+
+    #[no_mangle]
     pub extern "system" fn Java_com_bulbul_app_BulbulBridge_syncWebdav(
         env: JNIEnv,
         _class: JClass,
@@ -3162,6 +3430,13 @@ pub fn run() {
             delete_note,
             // Settings
             validate_api_key,
+            list_cerebras_models,
+            get_local_models_status,
+            download_local_model,
+            cancel_local_model_download,
+            delete_local_model,
+            import_local_model,
+            unload_local_model,
             transcribe_dictate_sample,
             get_overlay_snoozed_until,
             resume_overlay,

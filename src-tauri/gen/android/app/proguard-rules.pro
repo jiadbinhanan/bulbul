@@ -4,6 +4,7 @@
 
 # Bulbul JNI Bridge & Rust Interop models
 -keep class com.bulbul.app.BulbulBridge { *; }
+-keep class com.bulbul.app.BulbulConfig { *; }
 -keep class com.bulbul.app.ProcessAudioOptions { *; }
 -keep class com.bulbul.app.ProcessAudioResult { *; }
 -keep class com.bulbul.app.ContextModeItem { *; }

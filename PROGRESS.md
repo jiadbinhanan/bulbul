@@ -237,3 +237,36 @@
   - Kept the new **Local Models** pane desktop-only for now (`CATEGORIES`, not `M_SECTIONS`) so Android never invokes unimplemented commands before Phase 7(b) wires `mobile.rs`.
   - Used a path text input for offline local file import to avoid introducing a new `tauri-plugin-dialog` dependency.
 - **Ready for next phase?** Yes; ready for Phase 7(b) (Android Cross-Compile & Unified IME Integration). Live Windows mic test with the downloaded Bengali TinyASR model can be run anytime in parallel.
+
+## Phase 7(b): Android TinyASR Integration, Unified IME Chip & Desktop Test Launch
+- **Phase / Status:** Phase 7(b) / BLOCKED (code complete; Android SDK/JDK/`aarch64-linux-android` target unavailable in this shell to verify APK/Kotlin build)
+- **Commands run:**
+  - `npm run build`
+  - `cargo build --manifest-path "D:\Software Projects\Bulbul\src-tauri\Cargo.toml" --offline --features custom-protocol`
+  - `.\gradlew.bat :app:compileArm64DebugKotlin --offline --no-daemon` (failed: `JAVA_HOME=C:\Users\jiadb\.jdks\jbr-21.0.11` & `sdk.dir=C:\Users\jiadb\AppData\Local\Android\Sdk` inaccessible in shell)
+  - `D:\Software Projects\Bulbul\src-tauri\target\debug\bulbul.exe` (launched as daemon)
+- **Key output:**
+  - **Rust Android backend (`src-tauri/src/mobile.rs`):**
+    - Wired `mod local_asr; mod model_manager;` (100% portable, zero desktop-only crates).
+    - Extended `ProcessAudioOptions` with `stt_provider: Option<String>` and routed `process_android_audio` across `cloud` (untouched), `tinyasr` (`spawn_blocking` local inference, skips English hallucination denylist, enforces explicit single language fallback to `cfg.tinyasr_language`), and `tinyasr_hybrid` (`run_hybrid_cleanup_mobile`: Cerebras -> Groq -> Gemini with graceful raw fallback).
+    - Fixed stale `"gemini-2.5-flash"` defaults in `mobile.rs` to `"gemini-3.8-flash"`.
+    - Added & registered `list_cerebras_models`, `get_local_models_status`, `download_local_model`, `cancel_local_model_download`, `delete_local_model`, `import_local_model`, `unload_local_model`; auto-unloads when switching back to `cloud`.
+    - Added 2 JNI exports: `Java_com_bulbul_app_BulbulBridge_getLocalModelStatus` and `Java_com_bulbul_app_BulbulBridge_unloadLocalModel`.
+  - **Android Kotlin & ProGuard:**
+    - `BulbulBridge.kt`: added `sttProvider` to `ProcessAudioOptions`, `getLocalModelStatus`, `unloadLocalModel`, `isLocalModelInstalled`, `safeUnloadLocalModel` (guarded against `UnsatisfiedLinkError`).
+    - `BulbulConfig.kt`: added `sttProvider(context)`.
+    - `BulbulInputMethodService.kt`: added `Engine: Cloud / Offline / Hybrid` Smartbar chip with installed-pack check, passed `sttProvider` to Rust JNI, and added `onTrimMemory()` hook to release TinyASR RAM under memory pressure.
+    - `proguard-rules.pro`: added `-keep class com.bulbul.app.BulbulConfig { *; }`.
+  - **Frontend UI (`src/views/SettingsView.jsx`):** Enabled the shared `Local Models` pane in Android `M_SECTIONS` and `renderPane`.
+  - **Windows Desktop Test App:** Built `dist/` (`1.90s`) and `src-tauri/target/debug/bulbul.exe` (`48.22 MB`, `--features custom-protocol`, `1m 17s`, **0 errors**) and launched it for live Windows testing.
+  - **Android build verification blocker:** In this shell session, `rustup target list --installed` shows only `x86_64-pc-windows-msvc`, `C:\Users\jiadb\.jdks\jbr-21.0.11` is inaccessible, and `C:\Users\jiadb\AppData\Local\Android\Sdk` is inaccessible. Run `rustup target add aarch64-linux-android` (if needed), `.\gradlew.bat :app:compileArm64DebugKotlin`, and `npm run tauri android build -- --debug --apk --split-per-abi --target aarch64` in the host Windows terminal to verify and install the APK.
+- **Files created or changed:**
+  - `src-tauri/src/mobile.rs`
+  - `src-tauri/gen/android/app/src/main/java/com/bulbul/app/BulbulBridge.kt`
+  - `src-tauri/gen/android/app/src/main/java/com/bulbul/app/BulbulConfig.kt`
+  - `src-tauri/gen/android/app/src/main/java/com/bulbul/app/BulbulInputMethodService.kt`
+  - `src-tauri/gen/android/app/proguard-rules.pro`
+  - `src/views/SettingsView.jsx`
+  - `PROGRESS.md`
+- **Deviations from the prompt:** None for code scope; Android APK/Kotlin compilation must be executed in the host terminal where `JAVA_HOME`, Android SDK/NDK, and `aarch64-linux-android` target are available.
+- **Ready for next phase?** Pending host Android build/device verification for Phase 7(b) (Windows desktop app is built and running for live testing now).
