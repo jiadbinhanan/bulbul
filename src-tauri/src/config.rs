@@ -347,6 +347,34 @@ pub struct Config {
     pub webdav_sync_interval_mins: u32,
     #[serde(default)]
     pub webdav_last_sync_at: Option<i64>,
+
+    /// Speech-to-text provider selection:
+    ///   - "cloud" (default): existing Gemini 3.5 Transcribe / Groq Whisper flow
+    ///   - "tinyasr": pure offline on-device TinyASR (no API key or internet required)
+    ///   - "tinyasr_hybrid": local TinyASR raw transcript -> cloud LLM cleanup (Banglish/punctuation)
+    #[serde(default = "default_stt_provider")]
+    pub stt_provider: String,
+
+    /// Single language code passed to TinyASR (v10 requires exactly one language per session).
+    #[serde(default = "default_tinyasr_language")]
+    pub tinyasr_language: String,
+
+    /// TinyASR full-context beam width (4 = accuracy default, 1 = fast greedy).
+    #[serde(default = "default_tinyasr_beam")]
+    pub tinyasr_beam: u32,
+
+    /// Reduce TinyASR CPU/battery usage (uses greedy decoding / lower live re-decode cadence).
+    #[serde(default)]
+    pub tinyasr_low_cpu: bool,
+
+    /// Idle seconds before unloading TinyASR weights from RAM (0 = keep warm indefinitely).
+    #[serde(default = "default_tinyasr_idle_unload_secs")]
+    pub tinyasr_idle_unload_secs: u64,
+
+    /// Preferred cloud cleanup provider when `stt_provider == "tinyasr_hybrid"`:
+    /// "auto" (default: follows configured API keys / active Context Mode) | "groq" | "cerebras" | "gemini".
+    #[serde(default = "default_smart_hybrid_cleaner_provider")]
+    pub smart_hybrid_cleaner_provider: String,
 }
 
 fn default_active_context_mode_id() -> i64 { 1 }
@@ -357,6 +385,20 @@ fn default_webdav_remote_dir() -> String { "/DictationApp".to_string() }
 fn default_webdav_sync_audio() -> bool { true }
 fn default_webdav_auto_sync() -> bool { true }
 fn default_webdav_sync_interval_mins() -> u32 { 15 }
+fn default_stt_provider() -> String { "cloud".to_string() }
+fn default_tinyasr_language() -> String { "bn".to_string() }
+fn default_tinyasr_beam() -> u32 { 4 }
+fn default_tinyasr_idle_unload_secs() -> u64 {
+    #[cfg(target_os = "android")]
+    {
+        300
+    }
+    #[cfg(not(target_os = "android"))]
+    {
+        0
+    }
+}
+fn default_smart_hybrid_cleaner_provider() -> String { "auto".to_string() }
 
 
 fn default_polish_hotkey() -> String {
@@ -676,6 +718,12 @@ impl Default for Config {
             webdav_auto_sync: default_webdav_auto_sync(),
             webdav_sync_interval_mins: default_webdav_sync_interval_mins(),
             webdav_last_sync_at: None,
+            stt_provider: default_stt_provider(),
+            tinyasr_language: default_tinyasr_language(),
+            tinyasr_beam: default_tinyasr_beam(),
+            tinyasr_low_cpu: false,
+            tinyasr_idle_unload_secs: default_tinyasr_idle_unload_secs(),
+            smart_hybrid_cleaner_provider: default_smart_hybrid_cleaner_provider(),
         }
     }
 }

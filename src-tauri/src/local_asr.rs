@@ -1,0 +1,449 @@
+// SPDX-License-Identifier: GPL-3.0-only
+// Copyright (c) 2026 Bulbul contributors
+
+//! Pure-Rust on-device speech recognition wrapper over `dkaraush/tinyasr`.
+//!
+//! Architectural notes:
+//!   - `tinyasr::Models` is read-only and loaded lazily from disk via
+//!     `Models::load_file()` (streaming tensors one-by-one to avoid doubling RAM).
+//!   - We keep `Arc<tinyasr::Models>` inside a mutex-guarded singleton slot so
+//!     `unload()` and `is_loaded()` never block on an active transcription call.
+//!   - `tinyasr` v10 strictly requires EXACTLY ONE language code per recognition.
+//!     Empty strings, `"auto"`, and comma-separated lists are rejected early with
+//!     an actionable error rather than passed to the engine.
+//!   - For finished audio buffers, `tinyasr::Transcription` runs the full-context
+//!     pass over a constant-memory (~2–3 MiB) sliding window. Live streaming via
+//!     `tinyasr::Session` builds on the same `ensure_loaded()` handle.
+
+use crate::model_manager::{is_pack_installed, pack_paths, BENGALI_PACK_ID};
+use anyhow::{anyhow, Result};
+use parking_lot::Mutex;
+use std::sync::{Arc, OnceLock};
+use std::time::{Duration, Instant};
+
+/// Target sample rate required by TinyASR (16 kHz, mono, f32 in `[-1.0, 1.0]`).
+pub const TINYASR_SAMPLE_RATE: u32 = tinyasr::SAMPLE_RATE;
+
+/// Chunk size (2 seconds @ 16 kHz) when feeding finished buffers into `Transcription`.
+const BATCH_PUSH_CHUNK_SAMPLES: usize = (TINYASR_SAMPLE_RATE as usize) * 2;
+
+struct LoadedModels {
+    pack_id: String,
+    models: Arc<tinyasr::Models>,
+    last_used: Instant,
+}
+
+static ENGINE: OnceLock<Mutex<Option<LoadedModels>>> = OnceLock::new();
+
+fn engine_slot() -> &'static Mutex<Option<LoadedModels>> {
+    ENGINE.get_or_init(|| Mutex::new(None))
+}
+
+/// Normalizes app language tags (`"bn-IN"`, `"bn-IN-tech"`, `"bn"`, etc.) into
+/// the exact single language code accepted by TinyASR v10. Rejects `"auto"`,
+/// empty strings, and multi-language lists.
+pub fn normalize_tinyasr_lang(lang: &str) -> Result<&'static str> {
+    let trimmed = lang.trim();
+    if trimmed.is_empty() || trimmed.eq_ignore_ascii_case("auto") {
+        return Err(anyhow!(
+            "TinyASR requires one explicit language code (e.g. 'bn'); 'auto' or empty is not supported without tinylid."
+        ));
+    }
+    if trimmed.contains([',', ';', ' ', '|', '+']) {
+        return Err(anyhow!(
+            "TinyASR v10 accepts exactly one language per recognition; got '{trimmed}'."
+        ));
+    }
+
+    let lower = trimmed.to_ascii_lowercase().replace('_', "-");
+    match lower.as_str() {
+        "bn" | "bn-in" | "bn-in-tech" | "bn-bd" | "bengali" | "bangla" => Ok("bn"),
+        _ => Err(anyhow!(
+            "Unsupported TinyASR language '{trimmed}' in the Bengali-only pack. Select 'bn' (Bengali) or switch to Cloud mode."
+        )),
+    }
+}
+
+/// Maps a normalized TinyASR language code to its installed model pack ID.
+pub fn pack_id_for_lang(lang: &str) -> Result<&'static str> {
+    let norm = normalize_tinyasr_lang(lang)?;
+    match norm {
+        "bn" => Ok(BENGALI_PACK_ID),
+        other => Err(anyhow!("No local TinyASR pack configured for '{other}'.")),
+    }
+}
+
+/// Effective beam width given user settings (`beam` clamped to `1..=8`;
+/// `low_cpu` forces greedy `beam = 1` for lower battery/CPU usage).
+pub fn effective_beam(beam: u32, low_cpu: bool) -> usize {
+    if low_cpu {
+        1
+    } else {
+        beam.clamp(1, 8) as usize
+    }
+}
+
+/// Conservative CPU thread budget so TinyASR never starves OS audio/UI threads.
+pub fn default_thread_count() -> usize {
+    let avail = std::thread::available_parallelism()
+        .map(|n| n.get())
+        .unwrap_or(2);
+    #[cfg(target_os = "android")]
+    {
+        (avail / 2).clamp(2, 4)
+    }
+    #[cfg(not(target_os = "android"))]
+    {
+        (avail / 2).clamp(2, 6)
+    }
+}
+
+/// Returns true if a TinyASR model pack is currently resident in RAM.
+pub fn is_loaded() -> bool {
+    engine_slot().lock().is_some()
+}
+
+/// Returns the pack ID currently resident in RAM, if any.
+pub fn loaded_pack_id() -> Option<String> {
+    engine_slot().lock().as_ref().map(|l| l.pack_id.clone())
+}
+
+/// Releases TinyASR weights from RAM immediately.
+pub fn unload() -> bool {
+    let prev = engine_slot().lock().take();
+    if let Some(ref p) = prev {
+        tracing::info!("tinyasr: unloaded pack '{}' from RAM", p.pack_id);
+    }
+    prev.is_some()
+}
+
+/// Unloads TinyASR weights if idle longer than `max_idle` (`Duration::ZERO` disables).
+pub fn unload_if_idle(max_idle: Duration) -> bool {
+    if max_idle.is_zero() {
+        return false;
+    }
+    let mut g = engine_slot().lock();
+    if let Some(loaded) = g.as_ref() {
+        if loaded.last_used.elapsed() >= max_idle {
+            let id = loaded.pack_id.clone();
+            *g = None;
+            tracing::info!("tinyasr: idle-unloaded pack '{}' after {:?}", id, max_idle);
+            return true;
+        }
+    }
+    false
+}
+
+/// Ensures the requested pack is loaded into shared RAM and returns an `Arc`
+/// handle so callers can run inference without holding the global slot lock.
+pub fn ensure_loaded(pack_id: &str) -> Result<Arc<tinyasr::Models>> {
+    {
+        let mut g = engine_slot().lock();
+        if let Some(loaded) = g.as_mut() {
+            if loaded.pack_id == pack_id {
+                loaded.last_used = Instant::now();
+                return Ok(loaded.models.clone());
+            }
+        }
+    }
+
+    if !is_pack_installed(pack_id) {
+        return Err(anyhow!(
+            "Local TinyASR pack '{pack_id}' is not installed. Download it in Settings."
+        ));
+    }
+
+    let (asr_path, vad_path) = pack_paths(pack_id)?;
+    let t0 = Instant::now();
+    let mut models = tinyasr::Models::load_file(&asr_path, &vad_path)
+        .map_err(|e| anyhow!("Failed to load TinyASR pack '{pack_id}': {e}"))?;
+    let threads = default_thread_count();
+    models.set_threads(threads);
+    let arc = Arc::new(models);
+    tracing::info!(
+        "tinyasr: loaded pack '{}' from {:?} in {}ms (threads={})",
+        pack_id,
+        asr_path,
+        t0.elapsed().as_millis(),
+        threads
+    );
+
+    let mut g = engine_slot().lock();
+    *g = Some(LoadedModels {
+        pack_id: pack_id.to_string(),
+        models: arc.clone(),
+        last_used: Instant::now(),
+    });
+    Ok(arc)
+}
+
+/// Joins recognized `tinyasr::Word` items into a clean UTF-8 transcript,
+/// honoring `Word::join` (scripts/tokens attached without a preceding space).
+pub fn join_words(words: &[tinyasr::Word]) -> String {
+    let mut out = String::new();
+    for w in words {
+        let t = w.text.trim();
+        if t.is_empty() {
+            continue;
+        }
+        if !out.is_empty() && !w.join {
+            out.push(' ');
+        }
+        out.push_str(t);
+    }
+    out
+}
+
+/// Transcribes mono 16 kHz `f32` (`[-1.0, 1.0]`) audio using TinyASR's
+/// constant-memory full-context `Transcription` pipeline.
+///
+/// Blocking CPU operation — callers inside async runtimes should invoke this
+/// inside `tokio::task::spawn_blocking`.
+pub fn transcribe_pcm_16k(
+    samples: &[f32],
+    lang: &str,
+    beam: u32,
+    low_cpu: bool,
+    hotwords: &[String],
+) -> Result<String> {
+    if samples.is_empty() {
+        return Ok(String::new());
+    }
+    let norm_lang = normalize_tinyasr_lang(lang)?;
+    let pack_id = pack_id_for_lang(norm_lang)?;
+    let models = ensure_loaded(pack_id)?;
+    let eff_beam = effective_beam(beam, low_cpu);
+
+    let mut tr = tinyasr::Transcription::new(&models, norm_lang, eff_beam)
+        .map_err(|e| anyhow!("TinyASR init error: {e}"))?;
+
+    if !hotwords.is_empty() {
+        let refs: Vec<&str> = hotwords
+            .iter()
+            .map(|s| s.trim())
+            .filter(|s| !s.is_empty())
+            .take(256)
+            .collect();
+        if !refs.is_empty() {
+            tr.set_context_phrases(&refs, tinyasr::DEFAULT_CONTEXT_SCORE);
+        }
+    }
+
+    for chunk in samples.chunks(BATCH_PUSH_CHUNK_SAMPLES) {
+        tr.push(chunk);
+    }
+    tr.finish();
+
+    let mut all_words = Vec::new();
+    for piece in tr {
+        all_words.extend(piece);
+    }
+
+    // Refresh idle timestamp on completion as well so long clips don't prematurely expire.
+    if let Some(loaded) = engine_slot().lock().as_mut() {
+        if loaded.pack_id == pack_id {
+            loaded.last_used = Instant::now();
+        }
+    }
+
+    Ok(join_words(&all_words))
+}
+
+/// Convenience helper: converts signed 16-bit mono PCM at any sample rate
+/// into normalized 16 kHz `f32` samples and runs `transcribe_pcm_16k`.
+pub fn transcribe_i16_audio(
+    samples: &[i16],
+    src_rate: u32,
+    lang: &str,
+    beam: u32,
+    low_cpu: bool,
+    hotwords: &[String],
+) -> Result<String> {
+    let f32_16k = resample_to_16k_f32(samples, src_rate);
+    transcribe_pcm_16k(&f32_16k, lang, beam, low_cpu, hotwords)
+}
+
+/// Portable, pure-Rust conversion from mono `i16` PCM at `src_rate` Hz to
+/// normalized `f32` samples in `[-1.0, 1.0]` at 16,000 Hz.
+///
+/// - `16_000 Hz`: direct scaling (zero resampling overhead).
+/// - `48_000 Hz`: 33-tap Hamming-windowed sinc decimate-by-3 (anti-aliased).
+/// - Any other rate (`44_100`, `32_000`, `96_000`, `22_050`, etc.): windowed-sinc
+///   resampling with anti-alias cutoff for downsampling and linear interpolation
+///   for upsampling.
+pub fn resample_to_16k_f32(samples: &[i16], src_rate: u32) -> Vec<f32> {
+    if samples.is_empty() || src_rate == 0 {
+        return Vec::new();
+    }
+
+    let inv = 1.0f32 / 32768.0f32;
+    if src_rate == TINYASR_SAMPLE_RATE {
+        return samples.iter().map(|&s| (s as f32 * inv).clamp(-1.0, 1.0)).collect();
+    }
+
+    if src_rate == 48_000 {
+        let coeffs = lp_coeffs_48_to_16();
+        let n_taps = coeffs.len();
+        let center = n_taps / 2;
+        let out_len = samples.len() / 3;
+        let mut out = Vec::with_capacity(out_len);
+        for k in 0..out_len {
+            let center_in = (k * 3 + center) as isize;
+            let mut sum = 0.0f32;
+            for j in 0..n_taps {
+                let idx = center_in + j as isize - center as isize;
+                if idx >= 0 && (idx as usize) < samples.len() {
+                    sum += samples[idx as usize] as f32 * coeffs[j];
+                }
+            }
+            out.push((sum * inv).clamp(-1.0, 1.0));
+        }
+        return out;
+    }
+
+    let ratio = src_rate as f64 / TINYASR_SAMPLE_RATE as f64;
+    let out_len = ((samples.len() as f64) / ratio).round() as usize;
+    if out_len == 0 {
+        return Vec::new();
+    }
+
+    if src_rate > TINYASR_SAMPLE_RATE {
+        // Anti-aliased windowed-sinc downsampler (handles 44.1 kHz, 32 kHz, 96 kHz, etc.)
+        let cutoff = 0.45f64 / ratio; // cycles per input sample (just below 16k Nyquist)
+        let half_taps = (12.0 * ratio).ceil() as isize;
+        let mut out = Vec::with_capacity(out_len);
+        for k in 0..out_len {
+            let center = k as f64 * ratio;
+            let start = (center.floor() as isize - half_taps).max(0);
+            let end = (center.ceil() as isize + half_taps).min(samples.len() as isize - 1);
+            let mut sum = 0.0f64;
+            let mut weight_sum = 0.0f64;
+            for idx in start..=end {
+                let d = idx as f64 - center;
+                let norm = d / half_taps as f64;
+                if norm.abs() >= 1.0 {
+                    continue;
+                }
+                let sinc = if d.abs() < 1e-9 {
+                    2.0 * cutoff
+                } else {
+                    (2.0 * std::f64::consts::PI * cutoff * d).sin() / (std::f64::consts::PI * d)
+                };
+                // Hann window over [-half_taps, half_taps]
+                let win = 0.5 * (1.0 + (std::f64::consts::PI * norm).cos());
+                let w = sinc * win;
+                sum += samples[idx as usize] as f64 * w;
+                weight_sum += w;
+            }
+            let val = if weight_sum.abs() > 1e-12 {
+                (sum / weight_sum) as f32 * inv
+            } else {
+                0.0
+            };
+            out.push(val.clamp(-1.0, 1.0));
+        }
+        out
+    } else {
+        // Linear interpolation for upsampling (< 16 kHz)
+        let mut out = Vec::with_capacity(out_len);
+        for k in 0..out_len {
+            let pos = k as f64 * ratio;
+            let i0 = (pos.floor() as usize).min(samples.len() - 1);
+            let i1 = (i0 + 1).min(samples.len() - 1);
+            let frac = (pos - i0 as f64) as f32;
+            let s = samples[i0] as f32 * (1.0 - frac) + samples[i1] as f32 * frac;
+            out.push((s * inv).clamp(-1.0, 1.0));
+        }
+        out
+    }
+}
+
+fn lp_coeffs_48_to_16() -> &'static [f32; 33] {
+    static COEFFS: OnceLock<[f32; 33]> = OnceLock::new();
+    COEFFS.get_or_init(|| {
+        const N: usize = 33;
+        const FC: f32 = 1.0 / 6.0;
+        let center = (N as f32 - 1.0) / 2.0;
+        let mut c = [0.0f32; N];
+        let mut sum = 0.0f32;
+        for (i, slot) in c.iter_mut().enumerate() {
+            let x = i as f32 - center;
+            let sinc = if x.abs() < f32::EPSILON {
+                2.0 * FC
+            } else {
+                (2.0 * std::f32::consts::PI * FC * x).sin() / (std::f32::consts::PI * x)
+            };
+            let w = 0.54 - 0.46 * (2.0 * std::f32::consts::PI * i as f32 / (N as f32 - 1.0)).cos();
+            *slot = sinc * w;
+            sum += *slot;
+        }
+        for x in &mut c {
+            *x /= sum;
+        }
+        c
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn validates_single_language_strictly() {
+        for ok in ["bn", "BN", "bn-IN", "bn_in", "bn-IN-tech", "Bengali", "bangla"] {
+            assert_eq!(normalize_tinyasr_lang(ok).unwrap(), "bn", "case: {ok}");
+        }
+        for bad in ["", "   ", "auto", "AUTO", "bn,en", "bn en", "bn+en", "en", "hi"] {
+            assert!(normalize_tinyasr_lang(bad).is_err(), "should fail: {bad}");
+        }
+    }
+
+    #[test]
+    fn effective_beam_respects_low_cpu_and_bounds() {
+        assert_eq!(effective_beam(4, false), 4);
+        assert_eq!(effective_beam(4, true), 1);
+        assert_eq!(effective_beam(0, false), 1);
+        assert_eq!(effective_beam(99, false), 8);
+    }
+
+    #[test]
+    fn join_words_respects_join_flag() {
+        let words = vec![
+            tinyasr::Word { text: "আমি".into(), start: 0.0, end: 0.2, join: false },
+            tinyasr::Word { text: "বাংলায়".into(), start: 0.2, end: 0.5, join: false },
+            tinyasr::Word { text: "।".into(), start: 0.5, end: 0.6, join: true },
+        ];
+        assert_eq!(join_words(&words), "আমি বাংলায়।");
+    }
+
+    #[test]
+    fn resamples_16k_44k1_48k_to_16k_f32() {
+        // 16 kHz identity scaling
+        let src16 = vec![0i16, 16384, -32768, 32767];
+        let out16 = resample_to_16k_f32(&src16, 16_000);
+        assert_eq!(out16.len(), 4);
+        assert!((out16[1] - 0.5).abs() < 1e-4);
+        assert!((out16[2] - -1.0).abs() < 1e-4);
+        assert!(out16[3] <= 1.0 && out16[3] > 0.99);
+
+        // 48 kHz -> 16 kHz (3:1 decimation preserves 1 kHz sine tone)
+        let n48 = 48_000usize;
+        let src48: Vec<i16> = (0..n48)
+            .map(|i| ((2.0 * std::f32::consts::PI * 1000.0 * i as f32 / 48_000.0).sin() * 16_000.0) as i16)
+            .collect();
+        let out48 = resample_to_16k_f32(&src48, 48_000);
+        assert_eq!(out48.len(), 16_000);
+        let peak48 = out48.iter().fold(0.0f32, |a, &b| a.max(b.abs()));
+        assert!(peak48 > 0.45 && peak48 < 0.52, "48k peak={peak48}");
+
+        // 44.1 kHz -> 16 kHz (~1s -> 16,000 samples, preserves 1 kHz sine tone)
+        let n44 = 44_100usize;
+        let src44: Vec<i16> = (0..n44)
+            .map(|i| ((2.0 * std::f32::consts::PI * 1000.0 * i as f32 / 44_100.0).sin() * 16_000.0) as i16)
+            .collect();
+        let out44 = resample_to_16k_f32(&src44, 44_100);
+        assert!((out44.len() as isize - 16_000).abs() <= 1, "44.1k len={}", out44.len());
+        let peak44 = out44.iter().fold(0.0f32, |a, &b| a.max(b.abs()));
+        assert!(peak44 > 0.45 && peak44 < 0.52, "44.1k peak={peak44}");
+    }
+}

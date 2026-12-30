@@ -58,9 +58,16 @@ sha2 = "0.10"
 quick-xml = "0.37"
 futures = "0.3"
 
-# HTTP / Groq
-reqwest = { version = "0.12", default-features = false, features = ["multipart", "json", "rustls-tls"] }
+# HTTP / Groq / Model downloads
+reqwest = { version = "0.12", default-features = false, features = ["multipart", "json", "rustls-tls", "stream"] }
 tokio = { version = "1", features = ["full"] }
+
+# On-device offline ASR (TinyASR v10 — pure Rust, zero dependencies, Apache-2.0)
+# Vendored from dkaraush/tinyasr @ c2e03f26442ab2e4b9e14c3919a85eede2f86d84
+# (avoids cloning 1.3 GB of models/ in git history; crates.io 0.1.0 is older v9 GPL-3.0).
+tinyasr = { path = "vendor/tinyasr" }
+# Gzip decompression for downloaded Hugging Face TinyASR model archives (.tzf.gz / .onnx.gz)
+flate2 = "1"
 
 # ----- Desktop-only dependencies -----------------------------------------
 # Audio capture, clipboard, OS hotkeys, and single-instance guarding are

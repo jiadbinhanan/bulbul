@@ -175,3 +175,32 @@
 - **Deviations from the prompt:** None. All requested subsystems, assets, and migration requirements exhaustively cataloged.
 - **Ready for next phase?** Yes; ready for Phase 6(a) (Core Desktop & Tauri Rebranding).
 
+
+## Phase 7: TinyASR v10 Core Engine, Model Manager & Config Schema
+- **Phase / Status:** Phase 7 / PASS
+- **Commands run:**
+  - `cargo check --manifest-path "D:\Software Projects\Bulbul\src-tauri\Cargo.toml" --offline`
+  - `cargo test --manifest-path "D:\Software Projects\Bulbul\src-tauri\Cargo.toml" --offline --lib model_manager`
+  - `cargo test --manifest-path "D:\Software Projects\Bulbul\src-tauri\Cargo.toml" --offline --lib local_asr`
+  - `cargo test --manifest-path "D:\Software Projects\Bulbul\src-tauri\Cargo.toml" --offline --lib config::tests`
+- **Key output:**
+  - Vendored pure-Rust **TinyASR v10** (`dkaraush/tinyasr` @ `c2e03f26442ab2e4b9e14c3919a85eede2f86d84`, **Apache-2.0**, zero third-party deps, ~700 KB) under `src-tauri/vendor/tinyasr/` with `VENDOR_SOURCE.md` and `LICENSE`, verified UTF-8 integrity (`U+2581` preserved).
+  - Enabled `flate2 = "1"` and `reqwest` `"stream"` feature in `src-tauri/Cargo.toml` (keeping all existing Windows/Android deps untouched).
+  - Added backward-compatible `#[serde(default)]` fields to `Config` in `src-tauri/src/config.rs`: `stt_provider` (`"cloud"` default), `tinyasr_language` (`"bn"`), `tinyasr_beam` (`4`), `tinyasr_low_cpu` (`false`), `tinyasr_idle_unload_secs` (`0` desktop / `300` Android), and `smart_hybrid_cleaner_provider` (`"auto"`).
+  - Created `src-tauri/src/model_manager.rs` (Bengali-only pack: `bn.tzf.gz` 35,834,382 bytes + `silero_vad.onnx.gz` 1,936,861 bytes; dynamic `config_dir()/models/` path strictly outside `recordings/` and rebrand-safe for upcoming Phase 6 SWARALIPI rename; streaming download to `.part`, optional SHA-256 verification, `flate2` gunzip to `.tmp`, Windows-safe atomic swap with `.bak` rollback, cancel flag, offline local file import, manifest tracking, shared-VAD-aware delete).
+  - Created `src-tauri/src/local_asr.rs` (lazy RAM `Arc<tinyasr::Models>` loaded via `Models::load_file`, thread budget, `unload`/`unload_if_idle`, strict single-language validation per v10, `Transcription` constant-memory full-context pipeline with native hotword biasing via `set_context_phrases`, portable `resample_to_16k_f32` for `16 kHz` / `48 kHz` / `44.1 kHz` / arbitrary rates).
+  - `cargo check --offline`: **0 errors** (1 pre-existing warning in `db.rs`, 1 upstream dead-field warning in `vendor/tinyasr/src/model.rs`).
+  - Unit tests: **11/11 passed** (`model_manager` 4/4, `local_asr` 4/4, `config::tests` 3/3).
+  - Windows desktop build remains completely clean with zero behavioral changes (`stt_provider` defaults to `"cloud"`).
+- **Files created or changed:**
+  - `src-tauri/Cargo.toml`
+  - `src-tauri/Cargo.lock`
+  - `src-tauri/src/config.rs`
+  - `src-tauri/src/desktop.rs`
+  - `src-tauri/src/model_manager.rs` (new)
+  - `src-tauri/src/local_asr.rs` (new)
+  - `src-tauri/vendor/tinyasr/` (new, Apache-2.0 vendored source + `VENDOR_SOURCE.md` + `LICENSE`)
+  - `PROGRESS.md`
+- **Deviations from the prompt:**
+  - Replaced `git = "https://github.com/dkaraush/tinyasr"` with local vendoring (`path = "vendor/tinyasr"`) because the upstream Git repo commits **1.3 GB** of `.tzf.gz` files in `models/`, causing Cargo git fetches to stall (>4 min). Also avoided `crates.io` `tinyasr = "0.1.0"` because it is an older **v9 / GPL-3.0-or-later** release lacking `Models::load_file()`, `DEFAULT_CONTEXT_SCORE`, and `set_context_phrases()`.
+- **Ready for next phase?** Yes; ready for Phase 7(a) (Windows Desktop Routing, `audio.rs` `f32` Output, Hotkey Gate, Smart Hybrid Cleanup, Tauri Commands & Settings UI).

@@ -7,6 +7,10 @@ mod correction;
 mod db;
 mod gemini;
 mod groq;
+#[allow(dead_code)]
+mod local_asr;
+#[allow(dead_code)]
+mod model_manager;
 pub mod opus_encoder;
 pub mod webdav;
 mod hotkey;
