@@ -11,12 +11,13 @@ import RecordingCardV2, {
   RerunPostProcessModal,
 } from "../components/RecordingCardV2.jsx";
 import { OS_NOUN, IS_ANDROID } from "../platform.js";
+import { getAvatarInitials } from "../utils/avatar.js";
 import featureHomeImg from "../assets/feature-home.png";
 import "./HomeHistoryV2.css";
 
 const RECENT_LIMIT = 10;
 
-export default function HomeView({ displayName, onNavigate }) {
+export default function HomeView({ displayName, avatarDataUrl, onNavigate }) {
   const [stats, setStats] = useState(null);
   const [totalCount, setTotalCount] = useState(0);
   const [recordings, setRecordings] = useState([]);
@@ -105,12 +106,25 @@ export default function HomeView({ displayName, onNavigate }) {
   return (
     <div className="page home">
       <header className="page-header">
-        <h1>
-          Welcome back{displayName && displayName.trim() ? `, ${displayName.trim()}` : ""}
-        </h1>
-        <p className="muted small">
-          Local-first, mode-centric dictation. Transcribe offline with TinyASR (Bengali live streaming) or in the cloud via Google Gemini / Groq Whisper, with optional Phase 2 LLM formatting via Gemini, Groq, or Cerebras.
-        </p>
+        <div className="home-greeting-row">
+          {(avatarDataUrl || (displayName && displayName.trim())) && (
+            <div className="home-greeting-avatar" aria-hidden={!avatarDataUrl}>
+              {avatarDataUrl ? (
+                <img src={avatarDataUrl} alt={displayName ? `${displayName}'s profile` : "Profile"} />
+              ) : (
+                <span>{getAvatarInitials(displayName)}</span>
+              )}
+            </div>
+          )}
+          <div>
+            <h1>
+              Welcome back{displayName && displayName.trim() ? `, ${displayName.trim()}` : ""}
+            </h1>
+            <p className="muted small">
+              Local-first, mode-centric dictation. Transcribe offline with TinyASR (Bengali live streaming) or in the cloud via Google Gemini / Groq Whisper, with optional Phase 2 LLM formatting via Gemini, Groq, or Cerebras.
+            </p>
+          </div>
+        </div>
       </header>
 
       <FeatureHero

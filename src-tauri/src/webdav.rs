@@ -22,6 +22,9 @@ const PBKDF2_ROUNDS: u32 = 100_000;
 const SALT_LEN: usize = 16;
 const NONCE_LEN: usize = 12;
 const MAX_CONCURRENT_REQUESTS: usize = 8;
+/// Initial/rolling WebDAV pull limit: retrieve only the newest N missing voice
+/// recordings (settings, API keys, modes, vocab, dictionary, snippets always sync fully).
+pub const MAX_SYNC_DOWNLOAD_RECORDINGS: usize = 10;
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct WebdavQuota {
@@ -37,6 +40,8 @@ pub struct RemoteItem {
     pub etag: Option<String>,
     pub content_length: u64,
     pub is_collection: bool,
+    #[serde(default)]
+    pub last_modified: Option<i64>,
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -85,11 +90,25 @@ pub struct CredentialsBackup {
     pub exported_at: i64,
     pub groq_api_key: String,
     pub gemini_api_key: String,
+    #[serde(default)]
     pub cerebras_api_key: String,
+    #[serde(default)]
     pub cerebras_model: String,
     pub language: String,
     pub active_context_mode_id: i64,
+    #[serde(default)]
+    pub display_name: String,
+    #[serde(default)]
+    pub avatar_data_url: String,
+    #[serde(default)]
+    pub stt_provider: String,
+    #[serde(default)]
+    pub smart_hybrid_cleaner_provider: String,
+    #[serde(default)]
+    pub tinyasr_language: String,
+    #[serde(default)]
     pub vocabulary_profiles: Vec<VocabularyProfileRow>,
+    #[serde(default)]
     pub context_modes: Vec<ContextModeRow>,
 }
 
@@ -295,6 +314,7 @@ impl WebdavClient {
   <d:prop>
     <d:getetag/>
     <d:getcontentlength/>
+    <d:getlastmodified/>
     <d:resourcetype/>
   </d:prop>
 </d:propfind>"#;
@@ -390,7 +410,7 @@ impl WebdavClient {
         let modes = db::list_context_modes(db).unwrap_or_default();
 
         let backup = CredentialsBackup {
-            version: 1,
+            version: 2,
             exported_at: SystemTime::now()
                 .duration_since(UNIX_EPOCH)
                 .map(|d| d.as_secs() as i64)
@@ -401,6 +421,11 @@ impl WebdavClient {
             cerebras_model: cfg.cerebras_model.clone(),
             language: cfg.language.clone(),
             active_context_mode_id: cfg.active_context_mode_id,
+            display_name: cfg.display_name.clone(),
+            avatar_data_url: cfg.avatar_data_url.clone(),
+            stt_provider: cfg.stt_provider.clone(),
+            smart_hybrid_cleaner_provider: cfg.smart_hybrid_cleaner_provider.clone(),
+            tinyasr_language: cfg.tinyasr_language.clone(),
             vocabulary_profiles: vocab,
             context_modes: modes,
         };
@@ -430,6 +455,27 @@ impl WebdavClient {
             cfg.cerebras_api_key = backup.cerebras_api_key.clone();
             cfg.cerebras_model = backup.cerebras_model.clone();
         }
+        if cfg.display_name.trim().is_empty() && !backup.display_name.trim().is_empty() {
+            cfg.display_name = backup.display_name.clone();
+        }
+        if cfg.avatar_data_url.trim().is_empty() && !backup.avatar_data_url.trim().is_empty() {
+            cfg.avatar_data_url = backup.avatar_data_url.clone();
+        }
+        if !backup.language.trim().is_empty() {
+            cfg.language = backup.language.clone();
+        }
+        if !backup.stt_provider.trim().is_empty() {
+            cfg.stt_provider = backup.stt_provider.clone();
+        }
+        if !backup.smart_hybrid_cleaner_provider.trim().is_empty() {
+            cfg.smart_hybrid_cleaner_provider = backup.smart_hybrid_cleaner_provider.clone();
+        }
+        if !backup.tinyasr_language.trim().is_empty() {
+            cfg.tinyasr_language = backup.tinyasr_language.clone();
+        }
+        if backup.active_context_mode_id > 0 {
+            cfg.active_context_mode_id = backup.active_context_mode_id;
+        }
 
         // Restore vocabulary profiles
         let local_vocab = db::list_vocabulary_profiles(db).unwrap_or_default();
@@ -447,12 +493,12 @@ impl WebdavClient {
             }
         }
 
-        // Restore context modes
+        // Restore context modes (full Mode-Centric schema)
         let local_modes = db::list_context_modes(db).unwrap_or_default();
         for r_mode in &backup.context_modes {
             let exists = local_modes.iter().any(|l| l.name == r_mode.name);
             if !exists {
-                let _ = db::save_context_mode(
+                let _ = db::save_context_mode_full(
                     db,
                     None,
                     &r_mode.name,
@@ -465,7 +511,27 @@ impl WebdavClient {
                     r_mode.thinking_level.as_deref(),
                     r_mode.hotkey.as_deref(),
                     r_mode.sort_order,
+                    &r_mode.language,
+                    &r_mode.stt_provider,
+                    &r_mode.stt_model,
+                    r_mode.hybrid_cleanup_enabled,
+                    &r_mode.app_patterns_json,
                 );
+            }
+        }
+
+        // Remap active_context_mode_id by name if local IDs differ after restore.
+        if backup.active_context_mode_id > 0 {
+            if let Some(target_name) = backup
+                .context_modes
+                .iter()
+                .find(|m| m.id == backup.active_context_mode_id)
+                .map(|m| m.name.as_str())
+            {
+                let refreshed = db::list_context_modes(db).unwrap_or_default();
+                if let Some(local_match) = refreshed.iter().find(|m| m.name == target_name) {
+                    cfg.active_context_mode_id = local_match.id;
+                }
             }
         }
 
@@ -613,17 +679,9 @@ pub async fn run_sync(db: &Db, cfg: &Config, recordings_dir: &Path) -> Result<Sy
 
     upload_stream.collect::<Vec<()>>().await;
 
-    // (B) Download remote records that do not exist locally
-    let mut download_queue = Vec::new();
-    for (filename, item) in &remote_records {
-        if !filename.ends_with(".json") {
-            continue;
-        }
-        let rec_id = filename.trim_end_matches(".json").to_string();
-        if !local_map.contains_key(&rec_id) {
-            download_queue.push((rec_id, filename.clone(), item.etag.clone()));
-        }
-    }
+    // (B) Download only the latest N missing remote records (newest first)
+    // so logging in on a fresh device pulls recent history fast instead of lifetime audio.
+    let download_queue = select_latest_missing_records(&remote_records, &local_map, MAX_SYNC_DOWNLOAD_RECORDINGS);
 
     let download_stream = stream::iter(download_queue.into_iter().map(|(_rec_id, filename, remote_etag)| {
         let client = client.clone();
@@ -805,6 +863,82 @@ pub fn parse_quota_xml(xml: &str) -> Result<WebdavQuota> {
     })
 }
 
+/// Picks at most `limit` missing remote record `.json` files sorted newest-first
+/// by WebDAV `getlastmodified` (falling back to filename descending).
+fn select_latest_missing_records<V>(
+    remote_records: &HashMap<String, RemoteItem>,
+    local_map: &HashMap<String, V>,
+    limit: usize,
+) -> Vec<(String, String, Option<String>)> {
+    let mut missing: Vec<(i64, String, String, Option<String>)> = remote_records
+        .iter()
+        .filter(|(filename, _)| filename.ends_with(".json"))
+        .filter_map(|(filename, item)| {
+            let rec_id = filename.trim_end_matches(".json").to_string();
+            if local_map.contains_key(&rec_id) {
+                None
+            } else {
+                Some((
+                    item.last_modified.unwrap_or(0),
+                    rec_id,
+                    filename.clone(),
+                    item.etag.clone(),
+                ))
+            }
+        })
+        .collect();
+    missing.sort_by(|a, b| b.0.cmp(&a.0).then_with(|| b.2.cmp(&a.2)));
+    missing.truncate(limit);
+    missing
+        .into_iter()
+        .map(|(_, id, name, etag)| (id, name, etag))
+        .collect()
+}
+
+/// Parses an RFC 7231 / RFC 2822 HTTP date (e.g. `"Thu, 31 Dec 2026 12:15:33 GMT"`)
+/// into Unix seconds without adding extra dependencies.
+fn parse_http_date_to_unix(s: &str) -> Option<i64> {
+    let parts: Vec<&str> = s.split_whitespace().collect();
+    // Expect: ["Thu,", "31", "Dec", "2026", "12:15:33", "GMT"]
+    if parts.len() < 5 {
+        return None;
+    }
+    let idx = if parts[0].ends_with(',') { 1 } else { 0 };
+    if parts.len() < idx + 4 {
+        return None;
+    }
+    let day: i64 = parts[idx].parse().ok()?;
+    let month: i64 = match parts[idx + 1].to_ascii_lowercase().as_str() {
+        "jan" => 1,
+        "feb" => 2,
+        "mar" => 3,
+        "apr" => 4,
+        "may" => 5,
+        "jun" => 6,
+        "jul" => 7,
+        "aug" => 8,
+        "sep" => 9,
+        "oct" => 10,
+        "nov" => 11,
+        "dec" => 12,
+        _ => return None,
+    };
+    let year: i64 = parts[idx + 2].parse().ok()?;
+    let mut t = parts[idx + 3].split(':');
+    let hour: i64 = t.next()?.parse().ok()?;
+    let min: i64 = t.next()?.parse().ok()?;
+    let sec: i64 = t.next()?.parse().ok()?;
+    // Howard Hinnant civil-from-days inverse: days since 1970-01-01.
+    let y = if month <= 2 { year - 1 } else { year };
+    let era = if y >= 0 { y } else { y - 399 } / 400;
+    let yoe = y - era * 400;
+    let m_prime = if month > 2 { month - 3 } else { month + 9 };
+    let doy = (153 * m_prime + 2) / 5 + day - 1;
+    let doe = yoe * 365 + yoe / 4 - yoe / 100 + doy;
+    let days = era * 146_097 + doe - 719_468;
+    Some(days * 86_400 + hour * 3_600 + min * 60 + sec)
+}
+
 pub fn parse_multistatus_items(xml: &str) -> Result<HashMap<String, RemoteItem>> {
     let mut reader = Reader::from_str(xml);
     reader.config_mut().trim_text(true);
@@ -818,6 +952,7 @@ pub fn parse_multistatus_items(xml: &str) -> Result<HashMap<String, RemoteItem>>
     let mut href = String::new();
     let mut etag: Option<String> = None;
     let mut content_length: u64 = 0;
+    let mut last_modified: Option<i64> = None;
     let mut is_collection = false;
 
     let mut buf = Vec::new();
@@ -830,6 +965,7 @@ pub fn parse_multistatus_items(xml: &str) -> Result<HashMap<String, RemoteItem>>
                     href.clear();
                     etag = None;
                     content_length = 0;
+                    last_modified = None;
                     is_collection = false;
                 } else if name == "resourcetype" {
                     in_resourcetype = true;
@@ -853,6 +989,8 @@ pub fn parse_multistatus_items(xml: &str) -> Result<HashMap<String, RemoteItem>>
                         etag = Some(clean_etag(&txt));
                     } else if current_tag == "getcontentlength" {
                         content_length = txt.parse().unwrap_or(0);
+                    } else if current_tag == "getlastmodified" {
+                        last_modified = parse_http_date_to_unix(&txt);
                     }
                 }
             }
@@ -875,6 +1013,7 @@ pub fn parse_multistatus_items(xml: &str) -> Result<HashMap<String, RemoteItem>>
                                     etag: etag.clone(),
                                     content_length,
                                     is_collection,
+                                    last_modified,
                                 },
                             );
                         }
@@ -973,5 +1112,46 @@ mod tests {
         assert_eq!(rec.etag, Some("abcd1234efgh".to_string()));
         assert_eq!(rec.content_length, 2048);
         assert!(!rec.is_collection);
+    }
+
+    #[test]
+    fn test_http_date_and_latest_ten_selection() {
+        let ts = parse_http_date_to_unix("Thu, 31 Dec 2026 12:15:33 GMT").expect("valid date");
+        assert!(ts > 1_798_000_000);
+        let mut remote = HashMap::new();
+        for i in 1..=15 {
+            remote.insert(
+                format!("r{i:02}.json"),
+                RemoteItem {
+                    href: format!("/r{i:02}.json"),
+                    name: format!("r{i:02}.json"),
+                    etag: None,
+                    content_length: 100,
+                    is_collection: false,
+                    last_modified: Some(1_000 + i),
+                },
+            );
+        }
+        let local: HashMap<String, ()> = HashMap::new();
+        let picked = select_latest_missing_records(&remote, &local, MAX_SYNC_DOWNLOAD_RECORDINGS);
+        assert_eq!(picked.len(), 10);
+        assert_eq!(picked[0].0, "r15");
+        assert_eq!(picked[9].0, "r06");
+    }
+
+    #[test]
+    fn test_legacy_credentials_backup_backward_compat() {
+        let legacy_json = r#"{
+            "version": 1,
+            "exported_at": 1700000000,
+            "groq_api_key": "gsk_x",
+            "gemini_api_key": "AIza_x",
+            "language": "bn-IN",
+            "active_context_mode_id": 2
+        }"#;
+        let parsed: CredentialsBackup = serde_json::from_str(legacy_json).expect("legacy backup loads");
+        assert_eq!(parsed.display_name, "");
+        assert_eq!(parsed.avatar_data_url, "");
+        assert_eq!(parsed.active_context_mode_id, 2);
     }
 }

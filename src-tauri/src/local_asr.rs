@@ -431,22 +431,25 @@ pub fn ensure_loaded(pack_id: &str) -> Result<Arc<tinyasr::Models>> {
     Ok(arc)
 }
 
-/// Normalizes minor punctuation artifacts emitted by TinyASR's Bengali model,
-/// such as a Bengali dari immediately followed by an ASCII period (`"।."` → `"।"`),
-/// or doubled daris (`"।।"` → `"।"`), while preserving ellipses (`"..."`) and numbers.
+/// Normalizes minor punctuation artifacts emitted by TinyASR's Bengali model:
+/// - Collapses Bengali dari followed by ASCII period(s) (`"।."` / `"। ."` -> `"।"`)
+/// - Collapses doubled daris (`"।।"` -> `"।"`)
+/// - Strips spurious standalone mid-sentence ASCII periods emitted directly after
+///   Bengali characters during brief pauses (`"তারপরে. ইমেজ"` -> `"তারপরে ইমেজ"`),
+///   while preserving ellipses (`"..."`), decimals (`"3.14"`), and English identifiers
+///   (`"Next.js"`, `"bulbul.exe"`).
 pub fn normalize_bengali_punctuation(text: &str) -> String {
-    if !text.contains('।') {
+    if !text.contains('।') && !text.contains('.') {
         return text.to_string();
     }
+    let is_bn = |c: char| ('\u{0980}'..='\u{09FF}').contains(&c);
     let mut out = String::with_capacity(text.len());
     let chars: Vec<char> = text.chars().collect();
     let mut i = 0;
     while i < chars.len() {
         let c = chars[i];
-        out.push(c);
         if c == '।' {
-            // Skip duplicate daris and trailing ASCII period(s) right after dari
-            // (including an accidental space like `"। ."`).
+            out.push(c);
             let mut j = i + 1;
             while j < chars.len() && (chars[j] == '।' || chars[j] == '.') {
                 j += 1;
@@ -459,7 +462,6 @@ pub fn normalize_bengali_punctuation(text: &str) -> String {
                 while k < chars.len() && (chars[k] == '.' || chars[k] == '।') {
                     k += 1;
                 }
-                // Only collapse single trailing period/dari, not ellipses after a space.
                 if k - (j + 1) <= 1 || chars[j + 1] == '।' {
                     j = k;
                 }
@@ -467,6 +469,21 @@ pub fn normalize_bengali_punctuation(text: &str) -> String {
             i = j;
             continue;
         }
+        if c == '.' {
+            let prev = if i > 0 { Some(chars[i - 1]) } else { None };
+            let next = chars.get(i + 1).copied();
+            let part_of_ellipsis = prev == Some('.') || next == Some('.');
+            let after_bengali = prev.map(is_bn).unwrap_or(false);
+            let mid_token_ascii = prev.map(|p| p.is_ascii_alphanumeric()).unwrap_or(false)
+                && next.map(|n| n.is_ascii_alphanumeric()).unwrap_or(false);
+            if after_bengali && !part_of_ellipsis && !mid_token_ascii {
+                // Drop spurious single ASCII period attached to a Bengali word
+                // (common mid-sentence pause artifact in TinyASR bn.tzf).
+                i += 1;
+                continue;
+            }
+        }
+        out.push(c);
         i += 1;
     }
     out
@@ -712,6 +729,10 @@ mod tests {
         assert_eq!(
             normalize_bengali_punctuation("এখানে কাজ হচ্ছে।. সত্যি। . শেষ।। অপেক্ষা... 3.14"),
             "এখানে কাজ হচ্ছে। সত্যি। শেষ। অপেক্ষা... 3.14"
+        );
+        assert_eq!(
+            normalize_bengali_punctuation("তারপরে. ইমেজ আর. যখন Next.js ও bulbul.exe 3.14"),
+            "তারপরে ইমেজ আর যখন Next.js ও bulbul.exe 3.14"
         );
     }
 

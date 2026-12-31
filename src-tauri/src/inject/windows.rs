@@ -6,8 +6,8 @@ use std::thread;
 use std::time::Duration;
 use windows::Win32::UI::Input::KeyboardAndMouse::{
     GetAsyncKeyState, SendInput, INPUT, INPUT_0, INPUT_KEYBOARD, KEYBDINPUT, KEYBD_EVENT_FLAGS,
-    KEYEVENTF_KEYUP, KEYEVENTF_UNICODE, VIRTUAL_KEY, VK_BACK, VK_C, VK_CONTROL, VK_LWIN, VK_MENU,
-    VK_RETURN, VK_RWIN, VK_SHIFT, VK_V,
+    KEYEVENTF_KEYUP, KEYEVENTF_UNICODE, VIRTUAL_KEY, VK_BACK, VK_C, VK_CONTROL, VK_LEFT, VK_LWIN,
+    VK_MENU, VK_RETURN, VK_RWIN, VK_SHIFT, VK_V,
 };
 
 /// Inject text into the focused application via clipboard + Ctrl+V.
@@ -73,7 +73,7 @@ pub fn is_alt_physically_down() -> bool {
 }
 
 fn send_inputs_batched(events: &[INPUT]) -> Result<()> {
-    const CHUNK: usize = 64;
+    const CHUNK: usize = 512;
     for batch in events.chunks(CHUNK) {
         let sent = unsafe { SendInput(batch, std::mem::size_of::<INPUT>() as i32) };
         if sent as usize != batch.len() {
@@ -127,6 +127,54 @@ pub fn send_backspaces(count: usize) -> Result<()> {
         events.push(key_input(VK_BACK, true));
     }
     send_inputs_batched(&events)
+}
+
+/// Fast single-frame replacement for large live-typed blocks (e.g. post-processing
+/// rewrite of 100–1000+ chars). Selects the trailing `prev_chars` characters with
+/// batched `Shift+Left` and swaps them in one atomic `Ctrl+V` clipboard paste —
+/// avoiding slow character-by-character backspace + Unicode typing.
+pub fn replace_block_fast(prev_chars: usize, new_text: &str) -> Result<()> {
+    if prev_chars == 0 {
+        return inject_text(new_text);
+    }
+    let mut clipboard = arboard::Clipboard::new().context("opening clipboard")?;
+    let previous = clipboard.get_text().ok();
+    let payload = new_text.to_string();
+    clipboard
+        .set_text(payload.clone())
+        .context("writing replacement to clipboard")?;
+
+    // Release any held modifiers from the hotkey, then select `prev_chars` backwards.
+    let mut events = Vec::with_capacity(prev_chars * 2 + 6);
+    events.push(key_input(VK_LWIN, true));
+    events.push(key_input(VK_RWIN, true));
+    events.push(key_input(VK_MENU, true));
+    events.push(key_input(VK_CONTROL, true));
+    events.push(key_input(VK_SHIFT, false));
+    for _ in 0..prev_chars {
+        events.push(key_input(VK_LEFT, false));
+        events.push(key_input(VK_LEFT, true));
+    }
+    events.push(key_input(VK_SHIFT, true));
+    send_inputs_batched(&events)?;
+
+    // Let selection & clipboard settle cleanly, then overwrite in a single Ctrl+V.
+    thread::sleep(Duration::from_millis(45));
+    send_ctrl_v().context("pasting replacement block")?;
+
+    drop(clipboard);
+    if let Some(prev) = previous {
+        thread::spawn(move || {
+            thread::sleep(Duration::from_millis(200));
+            let Ok(mut cb) = arboard::Clipboard::new() else {
+                return;
+            };
+            if matches!(cb.get_text(), Ok(current) if current == payload) {
+                let _ = cb.set_text(prev);
+            }
+        });
+    }
+    Ok(())
 }
 
 /// Diffs `prev` against `next` at the Unicode scalar-value boundary and updates

@@ -15,6 +15,7 @@ import { IS_ANDROID, IS_LINUX, IS_MAC, IS_WINDOWS, META_KEY_NAME } from "../plat
 import { OTHER_LANGUAGES, OTHER_LANGUAGE_CODES } from "../constants/languages.js";
 import { useInPageChordFallback } from "../inPageHotkey.js";
 import MouseButtonRecorder, { mouseButtonLabel } from "../components/MouseButtonRecorder.jsx";
+import { getAvatarInitials, resizeImageToAvatarDataUrl } from "../utils/avatar.js";
 import "./onboarding.css";
 
 // The stored hotkey VALUES are platform-independent — Bulbul's parser maps
@@ -455,6 +456,17 @@ function StepWelcome({ config, updateConfig, onNext, onSkipToKeyboard }) {
   const [restoring, setRestoring] = useState(false);
   const [restoreError, setRestoreError] = useState("");
   const [restoreSuccess, setRestoreSuccess] = useState(false);
+  const [restoredProfile, setRestoredProfile] = useState({
+    displayName: "",
+    avatarDataUrl: "",
+    missingName: false,
+    modesCount: 0,
+    vocabCount: 0,
+  });
+  const [syncStage, setSyncStage] = useState("idle"); // "idle" | "syncing" | "done" | "error"
+  const [syncMessage, setSyncMessage] = useState("");
+  const [avatarBusy, setAvatarBusy] = useState(false);
+  const welcomeAvatarInputRef = useRef(null);
 
   async function handleCloudRestore(e) {
     e?.preventDefault();
@@ -465,42 +477,101 @@ function StepWelcome({ config, updateConfig, onNext, onSkipToKeyboard }) {
     setRestoring(true);
     setRestoreError("");
     setRestoreSuccess(false);
+    setSyncStage("idle");
+    setSyncMessage("");
     try {
       const backup = await invoke("restore_webdav_backup", {
         url: cloudUrl.trim(),
         username: cloudUsername.trim(),
         password: cloudPassword,
         remoteDir: cloudRemoteDir.trim() || "/DictationApp",
+        skipSync: true,
       });
 
-      const updated = {
-        ...config,
-        webdav_enabled: true,
-        webdav_url: cloudUrl.trim(),
-        webdav_username: cloudUsername.trim(),
-        webdav_password: cloudPassword,
-        webdav_remote_dir: cloudRemoteDir.trim() || "/DictationApp",
-      };
-      if (backup?.groq_api_key) updated.groq_api_key = backup.groq_api_key;
-      if (backup?.gemini_api_key) updated.gemini_api_key = backup.gemini_api_key;
-      if (backup?.cerebras_api_key) updated.cerebras_api_key = backup.cerebras_api_key;
-      if (backup?.cerebras_model) updated.cerebras_model = backup.cerebras_model;
-      if (backup?.language) updated.language = backup.language;
-      if (backup?.stt_provider) updated.stt_provider = backup.stt_provider;
+      // Pull canonical Rust-saved config (preserves remapped active_context_mode_id, keys, DP, name).
+      let freshCfg = await invoke("get_config").catch(() => null);
+      if (!freshCfg) {
+        freshCfg = {
+          ...config,
+          webdav_enabled: true,
+          webdav_url: cloudUrl.trim(),
+          webdav_username: cloudUsername.trim(),
+          webdav_password: cloudPassword,
+          webdav_remote_dir: cloudRemoteDir.trim() || "/DictationApp",
+        };
+      }
+      if (backup?.groq_api_key && !freshCfg.groq_api_key) freshCfg.groq_api_key = backup.groq_api_key;
+      if (backup?.gemini_api_key && !freshCfg.gemini_api_key) freshCfg.gemini_api_key = backup.gemini_api_key;
+      if (backup?.cerebras_api_key && !freshCfg.cerebras_api_key) {
+        freshCfg.cerebras_api_key = backup.cerebras_api_key;
+        if (backup.cerebras_model) freshCfg.cerebras_model = backup.cerebras_model;
+      }
+      if (backup?.display_name && !freshCfg.display_name) freshCfg.display_name = backup.display_name;
+      if (backup?.avatar_data_url && !freshCfg.avatar_data_url) freshCfg.avatar_data_url = backup.avatar_data_url;
+      if (backup?.language) freshCfg.language = backup.language;
+      if (backup?.stt_provider) freshCfg.stt_provider = backup.stt_provider;
       if (backup?.smart_hybrid_cleaner_provider) {
-        updated.smart_hybrid_cleaner_provider = backup.smart_hybrid_cleaner_provider;
+        freshCfg.smart_hybrid_cleaner_provider = backup.smart_hybrid_cleaner_provider;
       }
-      if (backup?.active_context_mode_id) {
-        updated.active_context_mode_id = backup.active_context_mode_id;
-      }
-      await updateConfig(updated);
+      if (backup?.tinyasr_language) freshCfg.tinyasr_language = backup.tinyasr_language;
+      await updateConfig(freshCfg);
 
+      const resolvedName = (freshCfg.display_name || backup?.display_name || "").trim();
+      setName(resolvedName);
+      setRestoredProfile({
+        displayName: resolvedName,
+        avatarDataUrl: freshCfg.avatar_data_url || backup?.avatar_data_url || "",
+        missingName: !resolvedName,
+        modesCount: backup?.context_modes?.length || 0,
+        vocabCount: backup?.vocabulary_profiles?.length || 0,
+      });
       setRestoreSuccess(true);
+
+      // Immediately show Welcome + DP screen, then retrieve settings & latest 10 recordings.
+      setSyncStage("syncing");
+      setSyncMessage("Syncing your settings & latest 10 recordings…");
+      try {
+        const res = await invoke("sync_webdav_now");
+        setSyncStage("done");
+        setSyncMessage(res?.message || "Settings and latest 10 recordings are ready.");
+      } catch (syncErr) {
+        setSyncStage("error");
+        setSyncMessage(
+          `Credentials restored, but recent history sync had an issue: ${
+            typeof syncErr === "string" ? syncErr : syncErr?.message || "Unknown error"
+          }`
+        );
+      }
     } catch (err) {
       setRestoreError(typeof err === "string" ? err : err.message || "Failed to restore cloud backup");
     } finally {
       setRestoring(false);
     }
+  }
+
+  async function handleWelcomeAvatarPick(e) {
+    const file = e.target.files?.[0];
+    e.target.value = "";
+    if (!file) return;
+    setAvatarBusy(true);
+    try {
+      const dataUrl = await resizeImageToAvatarDataUrl(file);
+      setRestoredProfile((prev) => ({ ...prev, avatarDataUrl: dataUrl }));
+      await updateConfig({ ...config, avatar_data_url: dataUrl });
+    } catch (err) {
+      setRestoreError(err instanceof Error ? err.message : String(err));
+    } finally {
+      setAvatarBusy(false);
+    }
+  }
+
+  async function handleContinueAfterRestore() {
+    const trimmed = name.trim();
+    if (trimmed && trimmed !== (config?.display_name || "")) {
+      await updateConfig({ ...config, display_name: trimmed });
+    }
+    if (onSkipToKeyboard) onSkipToKeyboard();
+    else onNext();
   }
 
   function commitAndNext() {
@@ -540,6 +611,97 @@ function StepWelcome({ config, updateConfig, onNext, onSkipToKeyboard }) {
       </div>
 
       {welcomeMode === "restore" ? (
+        restoreSuccess ? (
+          <div className="onb-value onb-welcome-success" style={{ width: "100%", maxWidth: 480, margin: "0 auto" }}>
+            <div className="onb-avatar-ring-wrap">
+              <div className="onb-avatar-ring">
+                {restoredProfile.avatarDataUrl ? (
+                  <img src={restoredProfile.avatarDataUrl} alt="Profile photo" />
+                ) : (
+                  <span>{getAvatarInitials(name || restoredProfile.displayName || cloudUsername)}</span>
+                )}
+              </div>
+              <button
+                type="button"
+                className="onb-avatar-upload-btn"
+                title={restoredProfile.avatarDataUrl ? "Change photo" : "Add profile photo"}
+                disabled={avatarBusy}
+                onClick={() => welcomeAvatarInputRef.current?.click()}
+              >
+                {avatarBusy ? "…" : "✎"}
+              </button>
+              <input
+                ref={welcomeAvatarInputRef}
+                type="file"
+                accept="image/*"
+                style={{ display: "none" }}
+                onChange={handleWelcomeAvatarPick}
+              />
+            </div>
+
+            <h2 className="onb-welcome-success-title">
+              Welcome back{(name || restoredProfile.displayName).trim() ? `, ${(name || restoredProfile.displayName).trim()}` : ""}!
+            </h2>
+            <p className="muted small" style={{ margin: "4px 0 14px" }}>
+              Signed in via WebDAV · Recovered {restoredProfile.modesCount} modes & {restoredProfile.vocabCount} vocab profiles
+            </p>
+
+            {restoredProfile.missingName && (
+              <div className="onb-welcome-name-prompt">
+                <label className="muted small" htmlFor="onb-restored-name">
+                  Your backup didn&apos;t include a display name yet — add it once to sync everywhere:
+                </label>
+                <input
+                  id="onb-restored-name"
+                  type="text"
+                  className="onb-input"
+                  placeholder={cloudUsername || "Your name"}
+                  value={name}
+                  maxLength={48}
+                  spellCheck={false}
+                  autoComplete="off"
+                  onChange={(e) => setName(e.target.value)}
+                />
+              </div>
+            )}
+
+            <div className={`onb-sync-status-card ${syncStage}`}>
+              <div className="onb-sync-status-row">
+                {syncStage === "syncing" && <span className="onb-sync-spinner" aria-hidden />}
+                <strong>
+                  {syncStage === "syncing"
+                    ? "Retrieving cloud data…"
+                    : syncStage === "done"
+                      ? "✓ Ready!"
+                      : syncStage === "error"
+                        ? "⚠ Partial sync"
+                        : "Connected"}
+                </strong>
+              </div>
+              <span className="muted small">{syncMessage || "All settings restored. Fetching latest 10 recordings…"}</span>
+            </div>
+
+            {restoreError && (
+              <p style={{ color: "var(--red, #e05252)", fontSize: 13, margin: "8px 0 0" }}>
+                {restoreError}
+              </p>
+            )}
+
+            <button
+              type="button"
+              className="onb-btn primary"
+              onClick={handleContinueAfterRestore}
+              disabled={syncStage === "syncing"}
+              style={{ width: "100%", marginTop: 14 }}
+            >
+              {syncStage === "syncing"
+                ? "Syncing latest 10 recordings…"
+                : IS_ANDROID
+                  ? "Continue to Keyboard Setup →"
+                  : "Continue →"}
+            </button>
+          </div>
+        ) : (
         <div className="onb-value" style={{ width: "100%", maxWidth: 540, margin: "0 auto", padding: "20px 24px", textAlign: "left" }}>
           <div className="onb-value-title" style={{ fontSize: 15, marginBottom: 4 }}>
             Restore API Keys & Preferences from Cloud
@@ -641,39 +803,19 @@ function StepWelcome({ config, updateConfig, onNext, onSkipToKeyboard }) {
               </p>
             )}
 
-            {restoreSuccess && (
-              <div style={{ background: "rgba(94, 200, 192, 0.15)", border: "1px solid #5ec8c0", borderRadius: 8, padding: "10px 14px", marginTop: 6, color: "var(--text)" }}>
-                <strong style={{ display: "block", color: "#25857c", marginBottom: 2 }}>✓ Cloud Data Restored!</strong>
-                <span className="muted small">API keys, vocabulary, context modes, and history are ready.</span>
-              </div>
-            )}
-
             <div style={{ marginTop: 14, display: "flex", justifyContent: "flex-end", gap: 10 }}>
-              {!restoreSuccess ? (
-                <button
-                  type="submit"
-                  className="onb-btn primary"
-                  disabled={restoring || !cloudUrl || !cloudUsername || !cloudPassword}
-                  style={{ width: "100%" }}
-                >
-                  {restoring ? "Connecting & Restoring…" : "Restore from Cloud ⚡"}
-                </button>
-              ) : (
-                <button
-                  type="button"
-                  className="onb-btn primary"
-                  onClick={() => {
-                    if (onSkipToKeyboard) onSkipToKeyboard();
-                    else onNext();
-                  }}
-                  style={{ width: "100%" }}
-                >
-                  {IS_ANDROID ? "Continue to Keyboard Setup →" : "Continue →"}
-                </button>
-              )}
+              <button
+                type="submit"
+                className="onb-btn primary"
+                disabled={restoring || !cloudUrl || !cloudUsername || !cloudPassword}
+                style={{ width: "100%" }}
+              >
+                {restoring ? "Connecting & Restoring…" : "Restore from Cloud ⚡"}
+              </button>
             </div>
           </form>
         </div>
+        )
       ) : (
         <>
           <div className="onb-value-grid">

@@ -436,7 +436,13 @@ function App() {
 
   const mainView = (
     <>
-      {section === "home" && <HomeView displayName={config.display_name} onNavigate={(sec) => setSection(sec)} />}
+      {section === "home" && (
+        <HomeView
+          displayName={config.display_name}
+          avatarDataUrl={config.avatar_data_url}
+          onNavigate={(sec) => setSection(sec)}
+        />
+      )}
       {section === "history" && <HistoryView />}
       {section === "modes" && <ContextModesView />}
       {section === "dictionary" && <DictionaryView />}

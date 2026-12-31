@@ -453,3 +453,43 @@
   - `PROGRESS.md`
 - **Deviations from the prompt:** Fixed the newly discovered Phase 2 reply bug and pushed all pending commits to `origin/main` per user request before starting Android parity (`Phase 7(j)`).
 - **Ready for next phase?** Yes — ready for `Phase 7(j)` (Android Full Parity: SQLite split-brain elimination, stale Kotlin model cleanup, instant stop + parallel Opus encode, silence gate, `prewarm`/`unload_if_idle`, post-STT dictionary/snippets, and TinyASR live streaming via `InputConnection.setComposingText()`).
+
+## Phase 7(j) — Instant Final Replace, Parallel Archival Encode, Bengali Period Fix, Profile DP & Cloud Login Welcome Screen
+- **Status:** PASS
+- **Commands run:**
+  - `npm run build`
+  - `cargo test --manifest-path "D:\Software Projects\Bulbul\src-tauri\Cargo.toml" --offline --lib`
+  - `cargo build --manifest-path "D:\Software Projects\Bulbul\src-tauri\Cargo.toml" --offline --features custom-protocol`
+- **Key output:**
+  - **Root cause confirmed from live desktop log (`task-815.log`):**
+    - TinyASR was **not** double-transcribing after `Alt+X` stop (`tinyasr live session finalized` took `139 ms` for 413 chars and `0 ms` for 902 chars). The pill showed `"Transcribing"` for `2.5–4.8 s` only because `desktop.rs` awaited `encode_task` (archival Ogg Opus encode) before Phase 2 + final replace.
+    - Slow word-by-word deletion (`947–2016 ms`) came from sending `VK_BACK`×N and `KEYEVENTF_UNICODE`×N with `CHUNK = 64`.
+    - Mid-sentence ASCII `.` artifacts (e.g. `"তারপরে. ইমেজ"`, `"আর. যখন"`) were emitted directly by TinyASR `bn.tzf` on pauses.
+  - **Fixes applied:**
+    - `src-tauri/src/config.rs`: added `avatar_data_url: String` and `android_live_typing: bool` (default `true`).
+    - `src-tauri/src/local_asr.rs`: extended `normalize_bengali_punctuation()` to strip spurious single ASCII `.` directly following Bengali Unicode chars (`\u{0980}..=\u{09FF}`), while preserving `...`, decimals, domains, filenames, and `।`.
+    - `src-tauri/src/inject/windows.rs`: raised `send_inputs_batched` `CHUNK` from `64` to `512` and added `replace_block_fast()` (`Shift+Left`×N selection + `45 ms` settle + single atomic `Ctrl+V` + async clipboard restore).
+    - `src-tauri/src/desktop.rs`: changed post-stop pill label to `"Finalizing…"`, ran Phase 2 + instant input-box replacement concurrently with deferred archival Opus write on healthy local live sessions, switched final replacement to `inject::replace_block_fast()` when `final_text.contains('\n') || erase_chars > 16`, and added `skip_sync: Option<bool>` to `restore_webdav_backup`.
+    - `src-tauri/src/mobile.rs`: added matching `skip_sync: Option<bool>` to `restore_webdav_backup`.
+    - `src-tauri/src/webdav.rs`: added `MAX_SYNC_DOWNLOAD_RECORDINGS = 10` (`<d:getlastmodified/>` PROPFIND + pure-Rust HTTP date parser + `select_latest_missing_records()`), extended encrypted `CredentialsBackup` v2 with `display_name`, `avatar_data_url`, `stt_provider`, `smart_hybrid_cleaner_provider`, and `tinyasr_language`, restored full `ContextModeRow` via `db::save_context_mode_full`, and remapped `active_context_mode_id` by mode name on ID shifts. Added 2 unit tests.
+    - `src/utils/avatar.js`: new helper to center-crop/resize uploaded profile photos to `192×192` JPEG data URLs and derive Unicode-safe initials.
+    - `src/views/SettingsView.jsx`, `src/App.jsx`, `src/views/HomeView.jsx`, `src/App.css`: added Profile Photo (DP) upload/change/remove in Personalization, circular DP beside the Home welcome greeting, and Android-only `android_live_typing` toggle in Local Models.
+    - `src/onboarding/OnboardingWizard.jsx`, `src/onboarding/onboarding.css`: after WebDAV restore (`skipSync: true`), refreshes canonical config via `get_config`, displays a circular DP + `"Welcome back, <name>!"` success screen (with inline name/photo setup if missing from older backups), and automatically invokes `sync_webdav_now` showing live retrieval status for settings + latest 10 recordings.
+  - **Verification:** `npm run build` succeeded in `1.53s` (0 errors, 0 warnings); **42/42** Rust unit tests passed (`3.27s`); `bulbul.exe` compiled cleanly (`55.24s`, 0 errors, only pre-existing warnings).
+- **Files created or changed:**
+  - `src-tauri/src/config.rs`
+  - `src-tauri/src/local_asr.rs`
+  - `src-tauri/src/inject/windows.rs`
+  - `src-tauri/src/desktop.rs`
+  - `src-tauri/src/mobile.rs`
+  - `src-tauri/src/webdav.rs`
+  - `src/utils/avatar.js`
+  - `src/views/SettingsView.jsx`
+  - `src/App.jsx`
+  - `src/views/HomeView.jsx`
+  - `src/App.css`
+  - `src/onboarding/OnboardingWizard.jsx`
+  - `src/onboarding/onboarding.css`
+  - `PROGRESS.md`
+- **Deviations from the prompt:** Added `skip_sync: Option<bool>` to `restore_webdav_backup` so the Welcome + DP screen appears immediately before the visible latest-10-recordings sync runs, avoiding a double sync. Split the remaining Android work into `Phase 7(k)` (`mobile.rs` parity & split-brain fix) and `Phase 7(l)` (Kotlin `swaralipi-keyboard-design` redesign, bubble upgrade, and live `setComposingText()` streaming).
+- **Ready for next phase?** Yes — ready for `Phase 7(k)` (Android Rust parity & SQLite split-brain elimination in `src-tauri/src/mobile.rs`).

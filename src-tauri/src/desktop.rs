@@ -3401,6 +3401,7 @@ async fn restore_webdav_backup(
     username: String,
     password: String,
     remote_dir: Option<String>,
+    skip_sync: Option<bool>,
 ) -> Result<webdav::CredentialsBackup, String> {
     let state = app.state::<AppState>();
     let mut cfg = state.config.lock().clone();
@@ -3419,9 +3420,11 @@ async fn restore_webdav_backup(
         config::save(&lock).map_err(|e| format!("{e:#}"))?;
     }
     
-    // Trigger initial sync to pull down records
-    if let Ok(dir) = config::recordings_dir() {
-        let _ = webdav::run_sync(&state.db, &cfg, &dir).await;
+    // Trigger initial sync unless the caller runs sync_webdav_now separately (e.g., onboarding progress screen)
+    if !skip_sync.unwrap_or(false) {
+        if let Ok(dir) = config::recordings_dir() {
+            let _ = webdav::run_sync(&state.db, &cfg, &dir).await;
+        }
     }
     
     Ok(backup)
@@ -4578,8 +4581,10 @@ fn spawn_orchestrator(handle: AppHandle, rx: std::sync::mpsc::Receiver<HotkeyEve
                                 return;
                             }
 
-                            // Run Opus/WAV archival encoding in parallel while
-                            // finalizing TinyASR and flushing trailing live words!
+                            // Run Opus/WAV archival encoding concurrently while
+                            // finalizing TinyASR and running Phase 2 cleanup —
+                            // never make the user wait for archival encoding!
+                            emit_status(&handle_for_task, "processing", Some("Finalizing…".into()));
                             let encode_task = tokio::task::spawn_blocking(move || captured.encode(true));
                             let t_stt_start = Instant::now();
                             let live_result = match live_jh {
@@ -4616,41 +4621,55 @@ fn spawn_orchestrator(handle: AppHandle, rx: std::sync::mpsc::Receiver<HotkeyEve
                                 }
                             }
 
-                            let (wav, opus, pcm_16k_f32) = match encode_task.await {
-                                Ok(Ok(r)) => (r.wav, r.opus, r.pcm_16k_f32),
-                                Ok(Err(e)) => {
-                                    tracing::error!("encoding audio failed: {e:#}");
-                                    if pre_finalized_local.is_none() {
+                            if pre_finalized_local.is_some() {
+                                // Healthy live path: run Phase 2 + instant input-box
+                                // replacement WITHOUT blocking on Opus archival encode!
+                                process_pipeline(
+                                    handle_for_task.clone(),
+                                    cfg,
+                                    Vec::new(),
+                                    Vec::new(),
+                                    Vec::new(),
+                                    None,
+                                    live_typed,
+                                    had_drops,
+                                    pre_finalized_local,
+                                    Some(encode_task),
+                                    meta,
+                                    duration_ms,
+                                )
+                                .await;
+                            } else {
+                                let (wav, opus, pcm_16k_f32) = match encode_task.await {
+                                    Ok(Ok(r)) => (r.wav, r.opus, r.pcm_16k_f32),
+                                    Ok(Err(e)) => {
+                                        tracing::error!("encoding audio failed: {e:#}");
                                         emit_status(&handle_for_task, "error", Some(format!("{e:#}")));
                                         notify(&handle_for_task, "Bulbul audio error", &format!("{e:#}"));
                                         return;
                                     }
-                                    (Vec::new(), Vec::new(), Vec::new())
-                                }
-                                Err(je) => {
-                                    tracing::error!("encoding worker failed: {je}");
-                                    if pre_finalized_local.is_none() {
+                                    Err(je) => {
+                                        tracing::error!("encoding worker failed: {je}");
                                         emit_status(&handle_for_task, "error", Some("Audio encoding failed.".into()));
                                         return;
                                     }
-                                    (Vec::new(), Vec::new(), Vec::new())
-                                }
-                            };
-
-                            process_pipeline(
-                                handle_for_task,
-                                cfg,
-                                wav,
-                                opus,
-                                pcm_16k_f32,
-                                None,
-                                live_typed,
-                                had_drops,
-                                pre_finalized_local,
-                                meta,
-                                duration_ms,
-                            )
-                            .await;
+                                };
+                                process_pipeline(
+                                    handle_for_task,
+                                    cfg,
+                                    wav,
+                                    opus,
+                                    pcm_16k_f32,
+                                    None,
+                                    live_typed,
+                                    had_drops,
+                                    None,
+                                    None,
+                                    meta,
+                                    duration_ms,
+                                )
+                                .await;
+                            }
                         } else {
                             let need_local_pcm = use_local;
                             let encoded = match tokio::task::spawn_blocking(move || {
@@ -4703,6 +4722,7 @@ fn spawn_orchestrator(handle: AppHandle, rx: std::sync::mpsc::Receiver<HotkeyEve
                                 live_jh,
                                 live_typed,
                                 had_drops,
+                                None,
                                 None,
                                 meta,
                                 duration_ms,
@@ -5256,6 +5276,7 @@ async fn process_pipeline(
     live_typed: Option<Arc<Mutex<String>>>,
     live_had_drops: bool,
     pre_finalized_local: Option<(String, u64)>,
+    deferred_encode: Option<tokio::task::JoinHandle<anyhow::Result<audio::RecordingResult>>>,
     meta: PendingDictation,
     duration_ms: u64,
 ) {
@@ -5264,18 +5285,49 @@ async fn process_pipeline(
     let audio_bytes = primary_audio.len();
     let db = app.state::<AppState>().db.clone();
 
-    // Persist audio file to disk: {recordings_dir}/{recording_id}.opus (or .wav fallback)
+    // Persist audio file to disk immediately when already encoded, or defer to
+    // background right after input-box update for instant local live finalization.
     let recording_id = uuid::Uuid::new_v4().to_string();
-    let audio_file_name = if !opus.is_empty() {
+    let audio_file_name = if !opus.is_empty() || deferred_encode.is_some() {
         format!("{recording_id}.opus")
     } else {
         format!("{recording_id}.wav")
     };
-    if let Ok(dir) = config::recordings_dir() {
-        let p = dir.join(&audio_file_name);
-        if let Err(e) = std::fs::write(&p, primary_audio) {
-            tracing::error!("failed to write recording to disk: {e:#}");
+    if deferred_encode.is_none() {
+        if let Ok(dir) = config::recordings_dir() {
+            let p = dir.join(&audio_file_name);
+            if let Err(e) = std::fs::write(&p, primary_audio) {
+                tracing::error!("failed to write recording to disk: {e:#}");
+            }
         }
+    }
+    if let Some(enc_jh) = deferred_encode {
+        let db_bg = db.clone();
+        let rec_id_bg = recording_id.clone();
+        tauri::async_runtime::spawn(async move {
+            match enc_jh.await {
+                Ok(Ok(r)) => {
+                    let (bytes, fname): (Vec<u8>, String) = if !r.opus.is_empty() {
+                        (r.opus, format!("{rec_id_bg}.opus"))
+                    } else {
+                        (r.wav, format!("{rec_id_bg}.wav"))
+                    };
+                    let size = bytes.len() as u64;
+                    if let Ok(dir) = config::recordings_dir() {
+                        if let Err(e) = std::fs::write(dir.join(&fname), &bytes) {
+                            tracing::error!("failed to write deferred recording: {e:#}");
+                        }
+                    }
+                    let conn = db_bg.lock();
+                    let _ = conn.execute(
+                        "UPDATE recordings SET audio_file_path = ?1, file_size_bytes = ?2 WHERE id = ?3",
+                        rusqlite::params![fname, size as i64, rec_id_bg],
+                    );
+                }
+                Ok(Err(e)) => tracing::error!("deferred audio encode failed: {e:#}"),
+                Err(je) => tracing::error!("deferred audio encode worker failed: {je}"),
+            }
+        });
     }
     let _ = db::save_recording(
         &db,
@@ -5778,9 +5830,16 @@ async fn process_pipeline(
             if already_typed == final_text {
                 handled_via_live_box = true;
             } else {
-                let replace_res = if final_text.contains('\n') {
-                    inject::send_backspaces(already_typed.chars().count())
-                        .and_then(|_| inject::inject_text(&final_text))
+                let common_chars = already_typed
+                    .chars()
+                    .zip(final_text.chars())
+                    .take_while(|(a, b)| a == b)
+                    .count();
+                let erase_chars = already_typed.chars().count().saturating_sub(common_chars);
+                let replace_res = if final_text.contains('\n') || erase_chars > 16 {
+                    // Instant single-frame replace: Shift+Left selection + single Ctrl+V
+                    // (cuts 900-char rewrite from ~2s down to ~100ms with zero visible gap).
+                    inject::replace_block_fast(already_typed.chars().count(), &final_text)
                 } else {
                     inject::replace_suffix(&already_typed, &final_text)
                 };

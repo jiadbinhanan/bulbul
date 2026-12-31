@@ -4677,3 +4677,51 @@ html.platform-android table { display: block; overflow-x: auto; }
   padding: 0 4px;
 }
 .hhb-dismiss:hover { opacity: 1; }
+
+/* ─────────── Profile DP & Home Greeting (Phase 7j) ─────────── */
+.profile-avatar-control {
+  display: inline-flex;
+  align-items: center;
+  gap: 10px;
+}
+
+.profile-avatar-circle,
+.home-greeting-avatar {
+  border-radius: 50%;
+  overflow: hidden;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex-shrink: 0;
+  background: linear-gradient(135deg, #d7835d 0%, #80635a 100%);
+  color: #f7f3ee;
+  font-weight: 600;
+  border: 2px solid var(--border-strong);
+  box-shadow: 0 2px 8px rgba(0, 0, 0, 0.14);
+}
+
+.profile-avatar-circle {
+  width: 44px;
+  height: 44px;
+  font-size: 15px;
+}
+
+.home-greeting-row {
+  display: flex;
+  align-items: center;
+  gap: 14px;
+}
+
+.home-greeting-avatar {
+  width: 48px;
+  height: 48px;
+  font-size: 17px;
+}
+
+.profile-avatar-circle img,
+.home-greeting-avatar img {
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+  display: block;
+}

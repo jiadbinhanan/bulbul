@@ -371,6 +371,16 @@ pub struct Config {
     #[serde(default = "default_tinyasr_idle_unload_secs")]
     pub tinyasr_idle_unload_secs: u64,
 
+    /// Optional user profile photo (DP) stored as a compact resized JPEG data URL
+    /// (`192x192`, typically `< 25 KB`) and synced encrypted inside WebDAV backups.
+    #[serde(default)]
+    pub avatar_data_url: String,
+
+    /// Android IME: stream local TinyASR words directly into the focused input field
+    /// using `InputConnection.setComposingText()` while speaking.
+    #[serde(default = "default_android_live_typing")]
+    pub android_live_typing: bool,
+
     /// Preferred cloud cleanup provider when `stt_provider == "tinyasr_hybrid"`:
     /// "auto" (default: follows configured API keys / active Context Mode) | "groq" | "cerebras" | "gemini".
     #[serde(default = "default_smart_hybrid_cleaner_provider")]
@@ -399,6 +409,7 @@ fn default_tinyasr_idle_unload_secs() -> u64 {
     }
 }
 fn default_smart_hybrid_cleaner_provider() -> String { "auto".to_string() }
+fn default_android_live_typing() -> bool { true }
 
 
 fn default_polish_hotkey() -> String {
@@ -724,6 +735,8 @@ impl Default for Config {
             tinyasr_low_cpu: false,
             tinyasr_idle_unload_secs: default_tinyasr_idle_unload_secs(),
             smart_hybrid_cleaner_provider: default_smart_hybrid_cleaner_provider(),
+            avatar_data_url: String::new(),
+            android_live_typing: default_android_live_typing(),
         }
     }
 }

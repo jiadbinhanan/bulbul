@@ -13,6 +13,7 @@ import MouseButtonRecorder from "../components/MouseButtonRecorder.jsx";
 import { LANGUAGES } from "../constants/languages.js";
 import { useModelRegistry } from "../hooks/useModelRegistry.js";
 import { AUTOSTART_LABEL, IS_ANDROID, IS_LINUX, IS_MAC, RELAUNCH_HINT, THEME_FOLLOW_HINT } from "../platform.js";
+import { getAvatarInitials, resizeImageToAvatarDataUrl } from "../utils/avatar.js";
 
 const THEMES = [
   { value: "dark", label: "Dark" },
@@ -1179,6 +1180,15 @@ function PaneLocalModels({ config, updateConfig }) {
             onChange={(v) => updateConfig({ ...config, tinyasr_low_cpu: v })}
           />
 
+          {IS_ANDROID && (
+            <ToggleRow
+              title="Live typing inside text fields"
+              hint="Streams TinyASR Bengali text live via Android composing text while you speak. Turn off to insert only after you stop."
+              checked={config.android_live_typing !== false}
+              onChange={(v) => updateConfig({ ...config, android_live_typing: v })}
+            />
+          )}
+
           <Row
             title="Idle RAM unload"
             hint="Automatically release TinyASR weights (~100 MB) from RAM after inactivity."
@@ -1833,11 +1843,70 @@ function PaneOverlay({ config, updateConfig }) {
 }
 
 function PanePersonalization({ config, updateConfig }) {
+  const fileInputRef = useRef(null);
+  const [avatarBusy, setAvatarBusy] = useState(false);
+  const [avatarErr, setAvatarErr] = useState("");
+  const initials = getAvatarInitials(config.display_name || config.webdav_username || "");
+
+  async function handleAvatarPick(e) {
+    const file = e.target.files?.[0];
+    e.target.value = "";
+    if (!file) return;
+    setAvatarErr("");
+    setAvatarBusy(true);
+    try {
+      const dataUrl = await resizeImageToAvatarDataUrl(file);
+      await updateConfig({ ...config, avatar_data_url: dataUrl });
+    } catch (err) {
+      setAvatarErr(err instanceof Error ? err.message : String(err));
+    } finally {
+      setAvatarBusy(false);
+    }
+  }
+
   return (
     <>
       <Row
+        title="Profile photo (DP)"
+        hint="Shown on your Home welcome screen and Cloud login welcome screen. Resized locally to 192×192 JPEG and synced encrypted with WebDAV."
+      >
+        <div className="profile-avatar-control">
+          <div className="profile-avatar-circle" aria-label="Profile photo preview">
+            {config.avatar_data_url ? (
+              <img src={config.avatar_data_url} alt="Profile photo" />
+            ) : (
+              <span>{initials}</span>
+            )}
+          </div>
+          <input
+            ref={fileInputRef}
+            type="file"
+            accept="image/*"
+            style={{ display: "none" }}
+            onChange={handleAvatarPick}
+          />
+          <button
+            type="button"
+            disabled={avatarBusy}
+            onClick={() => fileInputRef.current?.click()}
+          >
+            {avatarBusy ? "Processing…" : config.avatar_data_url ? "Change" : "Upload"}
+          </button>
+          {config.avatar_data_url && (
+            <button
+              type="button"
+              onClick={() => updateConfig({ ...config, avatar_data_url: "" })}
+            >
+              Remove
+            </button>
+          )}
+        </div>
+      </Row>
+      {avatarErr && <p className="err small" role="alert">{avatarErr}</p>}
+
+      <Row
         title="Your name"
-        hint="Used to greet you on the home page and sign Compose drafts. Stays on your machine — never sent anywhere."
+        hint="Used to greet you on the home page and sign Compose drafts. Synced encrypted if WebDAV backup is enabled."
       >
         <input
           type="text"

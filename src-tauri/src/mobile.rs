@@ -2240,6 +2240,7 @@ async fn restore_webdav_backup(
     username: String,
     password: String,
     remote_dir: Option<String>,
+    skip_sync: Option<bool>,
 ) -> Result<webdav::CredentialsBackup, String> {
     let mut cfg = config::load();
     cfg.webdav_enabled = true;
@@ -2254,8 +2255,10 @@ async fn restore_webdav_backup(
     
     config::save(&cfg).map_err(|e| format!("{e:#}"))?;
     
-    if let Ok(dir) = config::recordings_dir() {
-        let _ = webdav::run_sync(&db, &cfg, &dir).await;
+    if !skip_sync.unwrap_or(false) {
+        if let Ok(dir) = config::recordings_dir() {
+            let _ = webdav::run_sync(&db, &cfg, &dir).await;
+        }
     }
     
     Ok(backup)
