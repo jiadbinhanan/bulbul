@@ -543,3 +543,24 @@
   - `PROGRESS.md`
 - **Deviations from the prompt:** Used Compose vector bars and standard Unicode/Material core icons instead of `material-icons-extended` to ensure clean CI compilation without adding extra Gradle dependencies.
 - **Ready for next phase?** Yes — pushing `main` triggers `android-dev.yml` and `windows-dev.yml` for full end-to-end verification and APK/installer builds. Optional follow-ups: pure-Rust Opus decoding for offline TinyASR history reruns, auto-switch Context Mode by active app (`app_patterns_json`), and `Phase 6` Bulbul → SWARALIPI rebranding.
+
+## Phase 6(a) — Logo Asset Inspection & Final Post-Phase-7(l) Rebranding Plan
+- **Phase / Status:** Phase 6(a) / PASS
+- **Commands run:**
+  - `git status; git log -n 30 --oneline; git diff --stat 800f7f1..HEAD`
+  - `git grep -i -c "bulbul" -- ':!node_modules' ':!dist' ':!src-tauri/target' ':!src-tauri/gen/android/app/build'`
+  - `git grep -n "external fun" src-tauri/gen/android/app/src/main/java/com/bulbul/app/BulbulBridge.kt`
+  - `git grep -E -n "bulbul\.|bulbul-|bulbul_" src/`
+  - PowerShell `System.Drawing.Bitmap` inspection of both source PNGs in `G:\My Drive\Software Projects\bulbul\`
+  - `npx --no-install tauri --version` (`tauri-cli 2.11.2`)
+- **Key output:**
+  - Inspected both user-supplied Swaralipi logo PNGs (`file_000000009d40820cbef91d919ff39715.png`: `1536×1024`, true transparent `32bppArgb`, emblem bbox `1052×752`; `file_0000000019b081f495f4e676613f4e95.png`: `1254×1254`, `24bppRgb` near-white full brand lockup with বাংলা `স্বরলিপি`, `SWARALIPI`, and `কণ্ঠ থেকে অক্ষরে।`). Confirmed `tauri-cli 2.11.2` + `.NET System.Drawing` + `image-generator` can produce every required desktop, Android, web, tray, and social asset.
+  - Visually inspected all 13 `src/assets/*.png` images, `.github/social-preview.jpg`, `public/splash-mark.png`, `res/drawable-nodpi/bulbul_bird.png`, `src-tauri/icons/icon.png`, and `tray-icon@2x.png`: confirmed all 7 `feature-*.png` and `onboard-groq.png` are clean (no Bulbul branding), while 5 `onboard-*.png` (plus 4 Android copies) and `social-preview.jpg` contain the old bird icon / `"Bulbul"` text.
+  - Re-audited HEAD `9cf926b` (after Phase 7 → 7(l)): match count rose from **867 → 971** lines, JNI exports rose from **10 → 17**, ProGuard `-keep` classes rose from **10 → 11**, and Windows `%APPDATA%\Bulbul\` migration scope expanded to include `models/`, `model_registry.json`, and `model_chain.json` alongside `config.json`, `bulbul.db` (+ WAL/SHM), `recordings/`, and `telemetry_id`.
+  - Documented critical Phase 7(g)/7(h)/7(l) findings: preserve `installMode = "currentUser"` (exact path `%LOCALAPPDATA%\Bulbul\bulbul.exe` → `%LOCALAPPDATA%\Swaralipi\swaralipi.exe`), preserve fork minisign key `41B8BEA582536C65`, preserve `ANDROID_KEYSTORE_*` / `TAURI_SIGNING_*` secret names, keep WebDAV `/DictationApp` default for sync continuity, and fix hardcoded `v1.2.2` in `SettingsView.jsx:2076`.
+  - Updated master blueprint artifact `swaralipi_rebranding_audit.md` with the final 5-phase execution plan (`Phase 6(b)` → `Phase 6(f)`) and open user decisions. No source code modified; Windows desktop 100% unaffected.
+- **Files created or changed:**
+  - `PROGRESS.md`
+  - Artifact: `swaralipi_rebranding_audit.md`
+- **Deviations from the prompt:** None. Left untracked `gemini chat about tinyasr integration.pdf` untouched.
+- **Ready for next phase?** Yes — awaiting user decisions on product name casing, Android `applicationId`, GitHub repo/domain URLs, accent palette harmony, onboarding illustrations, and version number before starting `Phase 6(b)`.
