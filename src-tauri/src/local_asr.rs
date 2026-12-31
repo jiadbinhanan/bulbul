@@ -281,6 +281,214 @@ where
     Ok(final_text)
 }
 
+#[cfg_attr(not(mobile), allow(dead_code))]
+enum LiveStreamCmd {
+    Push {
+        samples_i16: Vec<i16>,
+        src_rate: u32,
+        reply: std::sync::mpsc::SyncSender<String>,
+    },
+    Finish {
+        reply: std::sync::mpsc::SyncSender<Result<String>>,
+    },
+    Cancel,
+}
+
+/// Push-based real-time TinyASR streaming session handle (used by Android JNI
+/// so Kotlin's `AudioRecord` can push chunks incrementally and update
+/// `InputConnection.setComposingText()` live without unsafe self-references).
+#[cfg_attr(not(mobile), allow(dead_code))]
+pub struct LiveSessionHandle {
+    tx: std::sync::mpsc::Sender<LiveStreamCmd>,
+    worker: Option<std::thread::JoinHandle<()>>,
+}
+
+#[cfg_attr(not(mobile), allow(dead_code))]
+impl LiveSessionHandle {
+    pub fn start(
+        lang: &str,
+        beam: u32,
+        low_cpu: bool,
+        hotwords: Vec<String>,
+    ) -> Result<Self> {
+        let norm_lang = normalize_tinyasr_lang(lang)?;
+        let pack_id = pack_id_for_lang(norm_lang)?;
+        let eff_beam = effective_beam(beam, low_cpu);
+        let (tx, rx) = std::sync::mpsc::channel::<LiveStreamCmd>();
+        let (init_tx, init_rx) = std::sync::mpsc::sync_channel::<Result<()>>(1);
+        let norm_lang_owned = norm_lang.to_string();
+        let pack_id_owned = pack_id.to_string();
+
+        let worker = std::thread::Builder::new()
+            .name("tinyasr-live-push".to_string())
+            .spawn(move || {
+                let models = match ensure_loaded(&pack_id_owned) {
+                    Ok(m) => m,
+                    Err(e) => {
+                        let _ = init_tx.send(Err(e));
+                        return;
+                    }
+                };
+                let mut session = match tinyasr::Session::new(
+                    &models,
+                    &norm_lang_owned,
+                    tinyasr::Options {
+                        beam: eff_beam,
+                        low_cpu,
+                        ..Default::default()
+                    },
+                ) {
+                    Ok(s) => s,
+                    Err(e) => {
+                        let _ = init_tx.send(Err(anyhow!("TinyASR live session init error: {e}")));
+                        return;
+                    }
+                };
+                if !hotwords.is_empty() {
+                    let refs: Vec<&str> = hotwords
+                        .iter()
+                        .map(|s| s.trim())
+                        .filter(|s| !s.is_empty())
+                        .take(256)
+                        .collect();
+                    if !refs.is_empty() {
+                        session.set_context_phrases(&refs, tinyasr::DEFAULT_CONTEXT_SCORE);
+                    }
+                }
+                let _ = init_tx.send(Ok(()));
+
+                let mut pending_i16: Vec<i16> = Vec::with_capacity(TINYASR_SAMPLE_RATE as usize);
+                let mut pending_rate: u32 = TINYASR_SAMPLE_RATE;
+                let mut committed: Vec<tinyasr::Word> = Vec::new();
+                let mut open: Vec<tinyasr::Word> = Vec::new();
+                let mut tail: Vec<tinyasr::Word> = Vec::new();
+                let mut last_preview = String::new();
+
+                while let Ok(cmd) = rx.recv() {
+                    match cmd {
+                        LiveStreamCmd::Push { samples_i16, src_rate, reply } => {
+                            if !samples_i16.is_empty() {
+                                if pending_i16.is_empty() {
+                                    pending_rate = src_rate.max(8000);
+                                }
+                                pending_i16.extend_from_slice(&samples_i16);
+                            }
+                            let min_src = ((pending_rate as usize) * LIVE_PUSH_MIN_SAMPLES)
+                                / (TINYASR_SAMPLE_RATE as usize);
+                            if pending_i16.len() < min_src.max(1600) {
+                                let _ = reply.send(String::new());
+                                continue;
+                            }
+                            let batch = std::mem::take(&mut pending_i16);
+                            let f32_16k = resample_to_16k_f32(&batch, pending_rate);
+                            if !f32_16k.is_empty() {
+                                let events = session.push(&f32_16k);
+                                if apply_session_events(events, &mut committed, &mut open, &mut tail) {
+                                    let stable = normalize_bengali_punctuation(
+                                        &combine_stable_live_text(&committed, &open),
+                                    );
+                                    if !stable.is_empty() && stable != last_preview {
+                                        last_preview = stable.clone();
+                                        let _ = reply.send(stable);
+                                        continue;
+                                    }
+                                }
+                            }
+                            let _ = reply.send(String::new());
+                        }
+                        LiveStreamCmd::Finish { reply } => {
+                            if !pending_i16.is_empty() {
+                                let f32_16k = resample_to_16k_f32(&pending_i16, pending_rate);
+                                if !f32_16k.is_empty() {
+                                    let events = session.push(&f32_16k);
+                                    apply_session_events(events, &mut committed, &mut open, &mut tail);
+                                }
+                            }
+                            let final_events = session.finish();
+                            apply_session_events(final_events, &mut committed, &mut open, &mut tail);
+                            if let Some(loaded) = engine_slot().lock().as_mut() {
+                                if loaded.pack_id == pack_id_owned {
+                                    loaded.last_used = Instant::now();
+                                }
+                            }
+                            let raw_final = if !committed.is_empty() {
+                                join_words(&committed)
+                            } else {
+                                combine_live_text(&committed, &open, &tail)
+                            };
+                            let cleaned = normalize_bengali_punctuation(&raw_final);
+                            let _ = reply.send(Ok(cleaned));
+                            return;
+                        }
+                        LiveStreamCmd::Cancel => {
+                            return;
+                        }
+                    }
+                }
+            })
+            .map_err(|e| anyhow!("spawning TinyASR push live thread: {e}"))?;
+
+        match init_rx.recv() {
+            Ok(Ok(())) => Ok(Self {
+                tx,
+                worker: Some(worker),
+            }),
+            Ok(Err(e)) => {
+                let _ = worker.join();
+                Err(e)
+            }
+            Err(_) => {
+                let _ = worker.join();
+                Err(anyhow!("TinyASR push live thread exited during startup"))
+            }
+        }
+    }
+
+    pub fn push_chunk(&self, samples_i16: Vec<i16>, src_rate: u32) -> String {
+        let (reply_tx, reply_rx) = std::sync::mpsc::sync_channel(1);
+        if self
+            .tx
+            .send(LiveStreamCmd::Push {
+                samples_i16,
+                src_rate,
+                reply: reply_tx,
+            })
+            .is_err()
+        {
+            return String::new();
+        }
+        reply_rx.recv().unwrap_or_default()
+    }
+
+    pub fn finish(mut self) -> Result<String> {
+        let (reply_tx, reply_rx) = std::sync::mpsc::sync_channel(1);
+        if self
+            .tx
+            .send(LiveStreamCmd::Finish { reply: reply_tx })
+            .is_err()
+        {
+            if let Some(w) = self.worker.take() {
+                let _ = w.join();
+            }
+            return Err(anyhow!("TinyASR live session already closed"));
+        }
+        let res = reply_rx
+            .recv()
+            .unwrap_or_else(|_| Err(anyhow!("TinyASR live session dropped before finish")));
+        if let Some(w) = self.worker.take() {
+            let _ = w.join();
+        }
+        res
+    }
+
+    pub fn cancel(mut self) {
+        let _ = self.tx.send(LiveStreamCmd::Cancel);
+        if let Some(w) = self.worker.take() {
+            let _ = w.join();
+        }
+    }
+}
+
 struct LoadedModels {
     pack_id: String,
     models: Arc<tinyasr::Models>,

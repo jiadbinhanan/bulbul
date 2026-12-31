@@ -33,16 +33,192 @@ mod groq;
 mod local_asr;
 mod model_config;
 mod model_manager;
+mod model_registry;
 pub mod opus_encoder;
 pub mod webdav;
 
 use tauri::Emitter;
 
-use std::time::Instant;
+use std::sync::{Mutex, OnceLock};
+use std::time::{Duration, Instant};
 use base64::{engine::general_purpose::STANDARD as BASE64, Engine as _};
 use config::Config;
 use serde_json::{json, Value};
 use tauri::Manager;
+
+static REGEX_CACHE: OnceLock<db::RegexCache> = OnceLock::new();
+static LIVE_LOCAL_SESSION: OnceLock<Mutex<Option<local_asr::LiveSessionHandle>>> = OnceLock::new();
+static IDLE_REAPER_STARTED: OnceLock<()> = OnceLock::new();
+static LEGACY_JSON_MIGRATED: OnceLock<()> = OnceLock::new();
+
+fn regex_cache() -> &'static db::RegexCache {
+    REGEX_CACHE.get_or_init(db::RegexCache::new)
+}
+
+fn live_session_slot() -> &'static Mutex<Option<local_asr::LiveSessionHandle>> {
+    LIVE_LOCAL_SESSION.get_or_init(|| Mutex::new(None))
+}
+
+fn spawn_idle_model_reaper() {
+    if IDLE_REAPER_STARTED.set(()).is_err() {
+        return;
+    }
+    std::thread::Builder::new()
+        .name("tinyasr-idle-reaper".to_string())
+        .spawn(|| loop {
+            std::thread::sleep(Duration::from_secs(30));
+            let cfg = config::load();
+            if cfg.tinyasr_idle_unload_secs > 0 {
+                local_asr::unload_if_idle(Duration::from_secs(cfg.tinyasr_idle_unload_secs));
+            }
+        })
+        .ok();
+}
+
+/// One-time idempotent migration from legacy Android JSON stores
+/// (`context_modes.json`, `vocabulary_profiles.json`, `dictionary.json`,
+/// `snippets.json`) into the single SQLite `bulbul.db` source of truth.
+/// Migrated files are renamed to `.migrated.bak` so deletions stay deleted.
+fn ensure_legacy_json_migrated(app_dir: &std::path::Path, db: &db::Db) {
+    if LEGACY_JSON_MIGRATED.get().is_some() {
+        return;
+    }
+    let read_arr = |name: &str| -> Option<Vec<Value>> {
+        let p = app_dir.join(name);
+        if !p.exists() {
+            return None;
+        }
+        let text = std::fs::read_to_string(&p).ok()?;
+        serde_json::from_str::<Vec<Value>>(&text).ok()
+    };
+    let mark_migrated = |name: &str| {
+        let src = app_dir.join(name);
+        let dst = app_dir.join(format!("{name}.migrated.bak"));
+        if src.exists() {
+            let _ = std::fs::rename(src, dst);
+        }
+    };
+
+    if let Some(modes) = read_arr("context_modes.json") {
+        let existing = db::list_context_modes(db).unwrap_or_default();
+        for m in modes {
+            let name = m["name"].as_str().unwrap_or("").trim();
+            if name.is_empty() || existing.iter().any(|e| e.name.eq_ignore_ascii_case(name)) {
+                continue;
+            }
+            let icon = m["icon"].as_str().unwrap_or("⚡");
+            let system_prompt = m["system_prompt"].as_str().unwrap_or("");
+            let phase1 = m["default_phase1_mode"].as_str().unwrap_or("smart");
+            let phase2_enabled = m["phase2_enabled"].as_bool().unwrap_or(true);
+            let prov = m["phase2_provider"].as_str().unwrap_or("gemini");
+            let raw_model = m["phase2_model"].as_str().unwrap_or("gemini-3.8-flash");
+            let model = model_registry::migrate_legacy_model(prov, raw_model).unwrap_or(raw_model);
+            let think = m["thinking_level"].as_str();
+            let hotkey = m["hotkey"].as_str();
+            let sort_order = m["sort_order"].as_i64().unwrap_or(0);
+            let language = m["language"].as_str().unwrap_or("auto");
+            let stt_provider = m["stt_provider"].as_str().unwrap_or("auto");
+            let stt_model = m["stt_model"].as_str().unwrap_or("");
+            let hybrid = m["hybrid_cleanup_enabled"].as_bool().unwrap_or(false);
+            let app_patterns = m["app_patterns_json"].as_str().unwrap_or("[]");
+            let _ = db::save_context_mode_full(
+                db,
+                None,
+                name,
+                icon,
+                system_prompt,
+                phase1,
+                phase2_enabled,
+                prov,
+                model,
+                think,
+                hotkey,
+                sort_order,
+                language,
+                stt_provider,
+                stt_model,
+                hybrid,
+                app_patterns,
+            );
+        }
+        mark_migrated("context_modes.json");
+    }
+
+    if let Some(profiles) = read_arr("vocabulary_profiles.json") {
+        let existing = db::list_vocabulary_profiles(db).unwrap_or_default();
+        for p in profiles {
+            let name = p["name"].as_str().unwrap_or("").trim();
+            if name.is_empty() || existing.iter().any(|e| e.name.eq_ignore_ascii_case(name)) {
+                continue;
+            }
+            let desc = p["description"].as_str().unwrap_or("");
+            let terms: Vec<String> = p["terms"]
+                .as_array()
+                .map(|arr| {
+                    arr.iter()
+                        .filter_map(|v| v.as_str().map(|s| s.to_string()))
+                        .collect()
+                })
+                .unwrap_or_default();
+            let is_active = p["is_active"].as_bool().unwrap_or(true);
+            let _ = db::save_vocabulary_profile(db, None, name, desc, &terms, is_active);
+        }
+        mark_migrated("vocabulary_profiles.json");
+    }
+
+    if let Some(dict) = read_arr("dictionary.json") {
+        let existing = db::list_dictionary(db).unwrap_or_default();
+        for d in dict {
+            let from = d["from_word"].as_str().unwrap_or("").trim();
+            let to = d["to_word"].as_str().unwrap_or("").trim();
+            if from.is_empty()
+                || to.is_empty()
+                || existing.iter().any(|e| e.from_word.eq_ignore_ascii_case(from))
+            {
+                continue;
+            }
+            let cs = d["case_sensitive"].as_bool().unwrap_or(false);
+            let _ = db::add_dictionary_entry(db, from, to, cs);
+        }
+        mark_migrated("dictionary.json");
+        regex_cache().invalidate_dictionary();
+    }
+
+    if let Some(snips) = read_arr("snippets.json") {
+        let existing = db::list_snippets(db).unwrap_or_default();
+        for s in snips {
+            let trig = s["trigger"].as_str().unwrap_or("").trim();
+            let exp = s["expansion"].as_str().unwrap_or("").trim();
+            if trig.is_empty()
+                || exp.is_empty()
+                || existing.iter().any(|e| e.trigger.eq_ignore_ascii_case(trig))
+            {
+                continue;
+            }
+            let _ = db::add_snippet(db, trig, exp);
+        }
+        mark_migrated("snippets.json");
+        regex_cache().invalidate_snippets();
+    }
+
+    let _ = LEGACY_JSON_MIGRATED.set(());
+}
+
+fn open_migrated_db(app: Option<&tauri::AppHandle>) -> Result<db::Db, String> {
+    if let Some(a) = app {
+        if let Ok(dir) = a.path().app_data_dir() {
+            config::set_android_app_dir(dir.clone());
+            let db = db::open().map_err(|e| format!("{e:#}"))?;
+            ensure_legacy_json_migrated(&dir, &db);
+            return Ok(db);
+        }
+    }
+    let db = db::open().map_err(|e| format!("{e:#}"))?;
+    if let Ok(dir) = config::config_dir() {
+        ensure_legacy_json_migrated(&dir, &db);
+    }
+    Ok(db)
+}
 
 /// Where Bulbul keeps mobile config on disk. Tauri's app_data_dir on
 /// Android resolves to Context.getFilesDir() (i.e.
@@ -84,12 +260,26 @@ fn save_config(app: tauri::AppHandle, new_cfg: Config) -> Result<(), String> {
     let dir = app.path().app_data_dir().map_err(|e| e.to_string())?;
     config::set_android_app_dir(dir.clone());
     std::fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
-    if !local_asr::is_local_provider(&new_cfg.stt_provider) {
+    if local_asr::is_local_provider(&new_cfg.stt_provider)
+        && model_manager::is_pack_installed(model_manager::BENGALI_PACK_ID)
+    {
+        local_asr::prewarm(model_manager::BENGALI_PACK_ID);
+    } else if !local_asr::is_local_provider(&new_cfg.stt_provider) {
         local_asr::unload();
     }
     let path = dir.join(MOBILE_CONFIG_FILE);
     let json = serde_json::to_string_pretty(&new_cfg).map_err(|e| e.to_string())?;
-    std::fs::write(path, json).map_err(|e| e.to_string())
+    std::fs::write(path, json).map_err(|e| e.to_string())?;
+    let _ = app.emit(
+        "config-changed",
+        json!({
+            "language": new_cfg.language,
+            "stt_provider": new_cfg.stt_provider,
+            "active_context_mode_id": new_cfg.active_context_mode_id,
+            "android_live_typing": new_cfg.android_live_typing,
+        }),
+    );
+    Ok(())
 }
 
 fn read_config(app: &tauri::AppHandle) -> Option<Config> {
@@ -219,18 +409,32 @@ fn get_recent_dictations(app: tauri::AppHandle, limit: u32, offset: u32) -> Vec<
 /// an error, matching desktop's DELETE-affects-zero-rows behavior.
 #[tauri::command]
 fn delete_dictation(app: tauri::AppHandle, id: i64) -> Result<(), String> {
-    let rows = history_rows(&app);
-    let kept: Vec<Value> = rows
-        .into_iter()
-        .filter(|r| r["ts"].as_i64() != Some(id))
-        .collect();
-    let dir = app.path().app_data_dir().map_err(|e| e.to_string())?;
-    std::fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
-    let mut text = kept.iter().map(|r| r.to_string()).collect::<Vec<_>>().join("\n");
-    if !kept.is_empty() {
-        text.push('\n');
+    if let Ok(db) = open_migrated_db(Some(&app)) {
+        let _ = db::delete_dictation(&db, id);
     }
-    std::fs::write(dir.join(HISTORY_FILE), text).map_err(|e| e.to_string())
+    // Also clean any legacy history.jsonl row if present.
+    if let Ok(dir) = app.path().app_data_dir() {
+        let hist_path = dir.join(HISTORY_FILE);
+        if hist_path.exists() {
+            if let Ok(text) = std::fs::read_to_string(&hist_path) {
+                let kept: Vec<&str> = text
+                    .lines()
+                    .filter(|l| {
+                        serde_json::from_str::<Value>(l)
+                            .ok()
+                            .and_then(|v| v["ts"].as_i64())
+                            != Some(id)
+                    })
+                    .collect();
+                let mut out = kept.join("\n");
+                if !kept.is_empty() {
+                    out.push('\n');
+                }
+                let _ = std::fs::write(hist_path, out);
+            }
+        }
+    }
+    Ok(())
 }
 
 // ---------- File-backed stores (transforms, dictionary) ----------
@@ -410,14 +614,11 @@ async fn groq_chat(
 }
 
 /// Transform/cleanup model fallback chain, primary-first — mirrors desktop's
-/// groq.rs CLEANUP_FALLBACK. The user's chat_model is tried first, then these,
-/// deduped; each has its own Groq rate bucket.
-const CHAT_FALLBACK: &[&str] = &["openai/gpt-oss-20b", "openai/gpt-oss-120b"];
+/// groq.rs CLEANUP_FALLBACK.
+const CHAT_FALLBACK: &[&str] = &["qwen/qwen3.8-27b", "openai/gpt-oss-20b", "openai/gpt-oss-120b"];
 
 /// Chat completion with model fallthrough: try the primary (chat_model), then
-/// CHAT_FALLBACK (deduped), returning the first success. If every model fails
-/// the last error surfaces. Mirrors desktop `execute_transform`, so a
-/// rate-limited or decommissioned cleanup model no longer breaks a transform.
+/// cached model_config chain, then CHAT_FALLBACK (deduped).
 async fn groq_chat_chain(
     api_key: &str,
     primary: &str,
@@ -425,18 +626,26 @@ async fn groq_chat_chain(
     user: &str,
     temperature: f32,
 ) -> Result<String, String> {
-    let mut chain: Vec<&str> = Vec::new();
+    let remote = model_config::cached_cleanup_chain();
+    let mut chain: Vec<String> = Vec::new();
     let p = primary.trim();
     if !p.is_empty() {
-        chain.push(p);
+        chain.push(p.to_string());
+    }
+    if let Some(rc) = remote {
+        for m in rc {
+            if !chain.iter().any(|c| c == &m) {
+                chain.push(m);
+            }
+        }
     }
     for &m in CHAT_FALLBACK {
-        if !chain.contains(&m) {
-            chain.push(m);
+        if !chain.iter().any(|c| c == m) {
+            chain.push(m.to_string());
         }
     }
     let mut last_err = "no models in the fallback chain".to_string();
-    for model in chain {
+    for model in &chain {
         match groq_chat(api_key, model, system, user, temperature).await {
             Ok(out) => return Ok(out),
             Err(e) => last_err = e,
@@ -508,10 +717,11 @@ fn get_insights_usage(app: tauri::AppHandle) -> Value {
     // out below via dictionary_fixes (summed from dictionary.json hit_count,
     // same shape as desktop's SQL), mirroring db.rs::usage_stats exactly.
     let total_fixes: i64 = rows.iter().map(|r| r["fix_count"].as_i64().unwrap_or(0)).sum();
-    let dictionary_fixes: i64 = load_dictionary(&app)
-        .iter()
-        .map(|e| e["hit_count"].as_i64().unwrap_or(0))
-        .sum();
+    let dictionary_fixes: i64 = open_migrated_db(Some(&app))
+        .ok()
+        .and_then(|db| db::list_dictionary(&db).ok())
+        .map(|list| list.iter().map(|e| e.hit_count).sum())
+        .unwrap_or(0);
     let ai_fixes = (total_fixes - dictionary_fixes).max(0);
 
     // WPM over the last 7 days — same window Home uses.
@@ -892,15 +1102,24 @@ async fn refresh_voice_narrative(app: tauri::AppHandle) -> Result<Value, String>
     } else if !cfg.gemini_api_key.trim().is_empty() {
         gemini::post_process(
             &cfg,
-            "gemini-2.5-flash",
+            "gemini-3.8-flash",
             VOICE_PROFILE_SYSTEM_PROMPT,
             &user,
             None,
         )
         .await
         .map_err(|e| e.to_string())?
+    } else if cfg.has_cerebras_key() {
+        let m = if cfg.cerebras_model.trim().is_empty() {
+            groq::DEFAULT_CEREBRAS_MODEL
+        } else {
+            cfg.cerebras_model.trim()
+        };
+        groq::cerebras_post_process(&cfg, m, VOICE_PROFILE_SYSTEM_PROMPT, &user)
+            .await
+            .map_err(|e| e.to_string())?
     } else {
-        return Err("Set your Gemini or Groq API key in Settings first.".to_string());
+        return Err("Set your Gemini, Groq, or Cerebras API key in Settings first.".to_string());
     };
 
     // Strip any code fences the model added despite instructions.
@@ -976,7 +1195,23 @@ fn load_dictionary(app: &tauri::AppHandle) -> Vec<Value> {
 
 #[tauri::command]
 fn list_dictionary(app: tauri::AppHandle) -> Vec<Value> {
-    load_dictionary(&app)
+    let Ok(db) = open_migrated_db(Some(&app)) else {
+        return Vec::new();
+    };
+    db::list_dictionary(&db)
+        .unwrap_or_default()
+        .into_iter()
+        .map(|e| {
+            json!({
+                "id": e.id,
+                "from_word": e.from_word,
+                "to_word": e.to_word,
+                "case_sensitive": e.case_sensitive,
+                "hit_count": e.hit_count,
+                "created_at": e.created_at,
+            })
+        })
+        .collect()
 }
 
 // corrections.json is written by CorrectionWatcher.kt (post-injection field
@@ -1032,10 +1267,12 @@ fn extract_word_substitution(injected: &str, corrected: &str) -> Option<(String,
 /// the same JSON array list_corrections reads).
 #[tauri::command]
 fn correction_suggestions(app: tauri::AppHandle) -> Vec<Value> {
-    let dict: std::collections::HashSet<String> = load_dictionary(&app)
-        .iter()
-        .filter_map(|e| e["from_word"].as_str())
-        .map(|s| s.to_lowercase())
+    let dict: std::collections::HashSet<String> = open_migrated_db(Some(&app))
+        .ok()
+        .and_then(|db| db::list_dictionary(&db).ok())
+        .unwrap_or_default()
+        .into_iter()
+        .map(|e| e.from_word.to_lowercase())
         .collect();
     let dismissed: std::collections::HashSet<(String, String)> =
         read_json_array(&app, CORRECTION_DISMISSALS_FILE)
@@ -1084,31 +1321,11 @@ fn add_dictionary_entry(
     to_word: String,
     case_sensitive: bool,
 ) -> Result<(), String> {
-    let from = from_word.trim();
-    let to = to_word.trim();
-    if from.is_empty() || to.is_empty() {
-        return Err("Word cannot be empty.".into());
-    }
-    let mut rows = load_dictionary(&app);
-    // Adding a word that already exists just updates its target, so the
-    // list doesn't accumulate duplicate rows for the same trigger.
-    if let Some(existing) = rows.iter_mut().find(|r| {
-        r["from_word"].as_str().map(|s| s.eq_ignore_ascii_case(from)).unwrap_or(false)
-    }) {
-        existing["to_word"] = json!(to);
-        existing["case_sensitive"] = json!(case_sensitive);
-    } else {
-        let id = next_id(&rows);
-        rows.push(json!({
-            "id": id,
-            "from_word": from,
-            "to_word": to,
-            "case_sensitive": case_sensitive,
-            "hit_count": 0,
-            "created_at": now_secs(),
-        }));
-    }
-    write_json_array(&app, DICTIONARY_FILE, &rows)
+    let db = open_migrated_db(Some(&app))?;
+    db::add_dictionary_entry(&db, &from_word, &to_word, case_sensitive)
+        .map_err(|e| format!("{e:#}"))?;
+    regex_cache().invalidate_dictionary();
+    Ok(())
 }
 
 #[tauri::command]
@@ -1119,37 +1336,19 @@ fn update_dictionary_entry(
     to_word: String,
     case_sensitive: bool,
 ) -> Result<(), String> {
-    let from = from_word.trim();
-    let to = to_word.trim();
-    if from.is_empty() || to.is_empty() {
-        return Err("Word cannot be empty.".into());
-    }
-    let mut rows = load_dictionary(&app);
-    let mut found = false;
-    for r in rows.iter_mut() {
-        if r["id"].as_i64() == Some(id) {
-            r["from_word"] = json!(from);
-            r["to_word"] = json!(to);
-            r["case_sensitive"] = json!(case_sensitive);
-            found = true;
-            break;
-        }
-    }
-    if !found {
-        return Err(format!("no dictionary entry with id {id}"));
-    }
-    write_json_array(&app, DICTIONARY_FILE, &rows)
+    let db = open_migrated_db(Some(&app))?;
+    db::update_dictionary_entry(&db, id, &from_word, &to_word, case_sensitive)
+        .map_err(|e| format!("{e:#}"))?;
+    regex_cache().invalidate_dictionary();
+    Ok(())
 }
 
 #[tauri::command]
 fn delete_dictionary_entry(app: tauri::AppHandle, id: i64) -> Result<(), String> {
-    let mut rows = load_dictionary(&app);
-    let before = rows.len();
-    rows.retain(|r| r["id"].as_i64() != Some(id));
-    if rows.len() == before {
-        return Err(format!("no dictionary entry with id {id}"));
-    }
-    write_json_array(&app, DICTIONARY_FILE, &rows)
+    let db = open_migrated_db(Some(&app))?;
+    db::delete_dictionary_entry(&db, id).map_err(|e| format!("{e:#}"))?;
+    regex_cache().invalidate_dictionary();
+    Ok(())
 }
 
 #[tauri::command]
@@ -1183,29 +1382,30 @@ fn load_snippets(app: &tauri::AppHandle) -> Vec<Value> {
 
 #[tauri::command]
 fn list_snippets(app: tauri::AppHandle) -> Vec<Value> {
-    load_snippets(&app)
+    let Ok(db) = open_migrated_db(Some(&app)) else {
+        return Vec::new();
+    };
+    db::list_snippets(&db)
+        .unwrap_or_default()
+        .into_iter()
+        .map(|s| {
+            json!({
+                "id": s.id,
+                "trigger": s.trigger,
+                "expansion": s.expansion,
+                "hit_count": s.hit_count,
+                "created_at": s.created_at,
+            })
+        })
+        .collect()
 }
 
 #[tauri::command]
 fn add_snippet(app: tauri::AppHandle, trigger: String, expansion: String) -> Result<(), String> {
-    let t = trigger.trim();
-    let e = expansion.trim();
-    if t.is_empty() {
-        return Err("Trigger is required.".into());
-    }
-    if e.is_empty() {
-        return Err("Expansion is required.".into());
-    }
-    let mut rows = load_snippets(&app);
-    let id = next_id(&rows);
-    rows.push(json!({
-        "id": id,
-        "trigger": t,
-        "expansion": e,
-        "hit_count": 0,
-        "created_at": now_secs(),
-    }));
-    write_json_array(&app, SNIPPETS_FILE, &rows)
+    let db = open_migrated_db(Some(&app))?;
+    db::add_snippet(&db, &trigger, &expansion).map_err(|e| format!("{e:#}"))?;
+    regex_cache().invalidate_snippets();
+    Ok(())
 }
 
 #[tauri::command]
@@ -1215,36 +1415,18 @@ fn update_snippet(
     trigger: String,
     expansion: String,
 ) -> Result<(), String> {
-    let t = trigger.trim();
-    let e = expansion.trim();
-    if t.is_empty() || e.is_empty() {
-        return Err("Trigger and expansion are required.".into());
-    }
-    let mut rows = load_snippets(&app);
-    let mut found = false;
-    for r in rows.iter_mut() {
-        if r["id"].as_i64() == Some(id) {
-            r["trigger"] = json!(t);
-            r["expansion"] = json!(e);
-            found = true;
-            break;
-        }
-    }
-    if !found {
-        return Err(format!("no snippet with id {id}"));
-    }
-    write_json_array(&app, SNIPPETS_FILE, &rows)
+    let db = open_migrated_db(Some(&app))?;
+    db::update_snippet(&db, id, &trigger, &expansion).map_err(|e| format!("{e:#}"))?;
+    regex_cache().invalidate_snippets();
+    Ok(())
 }
 
 #[tauri::command]
 fn delete_snippet(app: tauri::AppHandle, id: i64) -> Result<(), String> {
-    let mut rows = load_snippets(&app);
-    let before = rows.len();
-    rows.retain(|r| r["id"].as_i64() != Some(id));
-    if rows.len() == before {
-        return Err(format!("no snippet with id {id}"));
-    }
-    write_json_array(&app, SNIPPETS_FILE, &rows)
+    let db = open_migrated_db(Some(&app))?;
+    db::delete_snippet(&db, id).map_err(|e| format!("{e:#}"))?;
+    regex_cache().invalidate_snippets();
+    Ok(())
 }
 
 // ---------- Transforms ----------
@@ -1499,7 +1681,9 @@ async fn run_transform_on_text(
         .find(|t| t["id"].as_i64() == Some(transform_id))
         .and_then(|t| t["system_prompt"].as_str().map(|s| s.to_string()))
         .ok_or_else(|| "Transform not found".to_string())?;
-    groq_chat_chain(cfg.groq_api_key.trim(), &cfg.chat_model, &prompt, &text, 0.3).await
+    groq::execute_transform(&cfg, &prompt, &text, None)
+        .await
+        .map_err(|e| format!("{e:#}"))
 }
 
 // ---------- Notes / scratchpad ----------
@@ -1725,107 +1909,18 @@ fn show_keyboard_picker() -> Result<(), String> {
     Ok(())
 }
 
-// ---------- V2 Multi-Phase Dictation & History (Mobile implementation) ----------
-
-const CONTEXT_MODES_FILE: &str = "context_modes.json";
-const VOCABULARY_PROFILES_FILE: &str = "vocabulary_profiles.json";
-
-fn default_context_modes() -> Vec<Value> {
-    vec![
-        json!({
-            "id": 1,
-            "name": "Direct Smart Dictation",
-            "icon": "⚡",
-            "description": "Standard fast speech-to-text with auto punctuation and disfluency cleanup.",
-            "system_prompt": "You are a direct dictation assistant. Fix spelling, capitalization, and punctuation. Do not add conversational filler.",
-            "phase2_provider": "gemini",
-            "phase2_model": "gemini-3.8-flash",
-            "thinking_level": "low",
-            "is_active": true
-        }),
-        json!({
-            "id": 2,
-            "name": "Coding Agent Prompt",
-            "icon": "💻",
-            "description": "Formats voice descriptions into structured instructions for AI coding assistants.",
-            "system_prompt": "You are a prompt engineer for AI coding assistants. Convert speech into concise, structured coding instructions.",
-            "phase2_provider": "gemini",
-            "phase2_model": "gemini-3.8-flash",
-            "thinking_level": "medium",
-            "is_active": false
-        }),
-        json!({
-            "id": 3,
-            "name": "Professional Email",
-            "icon": "✉️",
-            "description": "Transforms spoken thoughts into polite, professional email drafts.",
-            "system_prompt": "Format this dictated message into a clean, professional email with a polite tone.",
-            "phase2_provider": "gemini",
-            "phase2_model": "gemini-3.8-flash",
-            "thinking_level": "low",
-            "is_active": false
-        }),
-        json!({
-            "id": 4,
-            "name": "Natural Chat",
-            "icon": "💬",
-            "description": "Casual, fluent chat messages suitable for Slack, WhatsApp, or Discord.",
-            "system_prompt": "Clean up this spoken message into natural, fluent chat dialogue while keeping the tone casual.",
-            "phase2_provider": "gemini",
-            "phase2_model": "gemini-3.8-flash",
-            "thinking_level": "low",
-            "is_active": false
-        }),
-        json!({
-            "id": 5,
-            "name": "Direct Translation",
-            "icon": "🌐",
-            "description": "Directly translates Bengali speech to polished English or vice-versa.",
-            "system_prompt": "Translate the input text accurately between Bengali and English while preserving full meaning.",
-            "phase2_provider": "gemini",
-            "phase2_model": "gemini-3.8-flash",
-            "thinking_level": "low",
-            "is_active": false
-        }),
-    ]
-}
-
-fn default_vocabulary_profiles() -> Vec<Value> {
-    vec![
-        json!({
-            "id": 1,
-            "name": "Full-Stack Dev Stack",
-            "description": "Programming languages, frameworks, and tools",
-            "terms": ["Rust", "Tauri", "React", "TypeScript", "Vite", "TailwindCSS", "Node.js", "Docker", "GraphQL", "PostgreSQL", "SQLite", "GitHub Actions"],
-            "is_active": true
-        }),
-        json!({
-            "id": 2,
-            "name": "Business & Client",
-            "description": "Freelancing and client terminology",
-            "terms": ["Upwork", "Fiverr", "Invoice", "Deliverable", "Milestone", "Retainer", "Scope of Work", "SOW"],
-            "is_active": true
-        }),
-        json!({
-            "id": 3,
-            "name": "Banglish & Proper Nouns",
-            "description": "Common Bengali-English transliterated phrases and names",
-            "terms": ["Banglish", "Dhaka", "Chittagong", "Bikash", "Nagad", "Khub sundor", "Kemon acho"],
-            "is_active": true
-        }),
-    ]
-}
+// ---------- V2 Multi-Phase Dictation & History (SQLite single source of truth) ----------
 
 #[tauri::command]
 fn list_recordings_v2(limit: Option<u32>, offset: Option<u32>) -> Result<Vec<db::FullRecordingDetail>, String> {
-    let db = db::open().map_err(|e| format!("{e:#}"))?;
+    let db = open_migrated_db(None)?;
     db::list_full_recordings(&db, limit.unwrap_or(50), offset.unwrap_or(0))
         .map_err(|e| format!("{e:#}"))
 }
 
 #[tauri::command]
 fn count_recordings_v2() -> Result<u64, String> {
-    let db = db::open().map_err(|e| format!("{e:#}"))?;
+    let db = open_migrated_db(None)?;
     let conn = db.lock();
     let count: i64 = conn
         .query_row("SELECT COUNT(*) FROM recordings WHERE deleted_at IS NULL", [], |r| r.get(0))
@@ -1835,19 +1930,19 @@ fn count_recordings_v2() -> Result<u64, String> {
 
 #[tauri::command]
 fn get_full_recording_v2(id: String) -> Result<Option<db::FullRecordingDetail>, String> {
-    let db = db::open().map_err(|e| format!("{e:#}"))?;
+    let db = open_migrated_db(None)?;
     db::get_full_recording(&db, &id).map_err(|e| format!("{e:#}"))
 }
 
 #[tauri::command]
 fn delete_recording_v2(id: String) -> Result<(), String> {
-    let db = db::open().map_err(|e| format!("{e:#}"))?;
+    let db = open_migrated_db(None)?;
     db::delete_recording(&db, &id).map_err(|e| format!("{e:#}"))
 }
 
 #[tauri::command]
 fn toggle_recording_pinned(id: String) -> Result<bool, String> {
-    let db = db::open().map_err(|e| format!("{e:#}"))?;
+    let db = open_migrated_db(None)?;
     db::toggle_recording_pinned(&db, &id).map_err(|e| format!("{e:#}"))
 }
 
@@ -1886,94 +1981,115 @@ async fn get_recording_audio_bytes(
 }
 
 #[tauri::command]
-fn list_context_modes(app: tauri::AppHandle) -> Result<Vec<Value>, String> {
-    let mut modes = read_json_array(&app, CONTEXT_MODES_FILE);
-    if modes.is_empty() {
-        modes = default_context_modes();
-        let _ = write_json_array(&app, CONTEXT_MODES_FILE, &modes);
-    }
-    Ok(modes)
+fn list_context_modes(app: tauri::AppHandle) -> Result<Vec<db::ContextModeRow>, String> {
+    let db = open_migrated_db(Some(&app))?;
+    db::list_context_modes(&db).map_err(|e| format!("{e:#}"))
 }
 
 #[tauri::command]
-fn get_context_mode(app: tauri::AppHandle, id: i64) -> Result<Option<Value>, String> {
-    let modes = list_context_modes(app)?;
-    Ok(modes.into_iter().find(|m| m["id"].as_i64() == Some(id)))
+fn get_context_mode(app: tauri::AppHandle, id: i64) -> Result<Option<db::ContextModeRow>, String> {
+    let db = open_migrated_db(Some(&app))?;
+    db::get_context_mode(&db, id).map_err(|e| format!("{e:#}"))
 }
 
 #[tauri::command]
+#[allow(clippy::too_many_arguments)]
 fn save_context_mode(
     app: tauri::AppHandle,
     id: Option<i64>,
     name: String,
     icon: String,
-    description: String,
     system_prompt: String,
+    default_phase1_mode: String,
+    phase2_enabled: bool,
     phase2_provider: String,
     phase2_model: String,
     thinking_level: Option<String>,
-    is_active: bool,
+    hotkey: Option<String>,
+    sort_order: Option<i64>,
+    language: Option<String>,
+    stt_provider: Option<String>,
+    stt_model: Option<String>,
+    hybrid_cleanup_enabled: Option<bool>,
+    app_patterns_json: Option<String>,
 ) -> Result<i64, String> {
-    let mut modes = list_context_modes(app.clone())?;
-    let target_id = id.unwrap_or_else(|| next_id(&modes));
-    if is_active {
-        for m in modes.iter_mut() {
-            m["is_active"] = json!(false);
-        }
-    }
-    if let Some(pos) = modes.iter().position(|m| m["id"].as_i64() == Some(target_id)) {
-        modes[pos] = json!({
-            "id": target_id,
-            "name": name,
-            "icon": icon,
-            "description": description,
-            "system_prompt": system_prompt,
-            "phase2_provider": phase2_provider,
-            "phase2_model": phase2_model,
-            "thinking_level": thinking_level,
-            "is_active": is_active,
-        });
-    } else {
-        modes.push(json!({
-            "id": target_id,
-            "name": name,
-            "icon": icon,
-            "description": description,
-            "system_prompt": system_prompt,
-            "phase2_provider": phase2_provider,
-            "phase2_model": phase2_model,
-            "thinking_level": thinking_level,
-            "is_active": is_active,
-        }));
-    }
-    write_json_array(&app, CONTEXT_MODES_FILE, &modes)?;
-    Ok(target_id)
+    let db = open_migrated_db(Some(&app))?;
+    let existing = id.and_then(|mid| db::get_context_mode(&db, mid).ok().flatten());
+    let eff_lang = language
+        .as_deref()
+        .or_else(|| existing.as_ref().map(|m| m.language.as_str()))
+        .unwrap_or("auto");
+    let eff_stt_provider = stt_provider
+        .as_deref()
+        .or_else(|| existing.as_ref().map(|m| m.stt_provider.as_str()))
+        .unwrap_or("auto");
+    let eff_stt_model = stt_model
+        .as_deref()
+        .or_else(|| existing.as_ref().map(|m| m.stt_model.as_str()))
+        .unwrap_or("");
+    let eff_hybrid = hybrid_cleanup_enabled
+        .or_else(|| existing.as_ref().map(|m| m.hybrid_cleanup_enabled))
+        .unwrap_or(false);
+    let eff_patterns = app_patterns_json
+        .as_deref()
+        .or_else(|| existing.as_ref().map(|m| m.app_patterns_json.as_str()))
+        .unwrap_or("[]");
+
+    let saved_id = db::save_context_mode_full(
+        &db,
+        id,
+        &name,
+        &icon,
+        &system_prompt,
+        &default_phase1_mode,
+        phase2_enabled,
+        &phase2_provider,
+        &phase2_model,
+        thinking_level.as_deref(),
+        hotkey.as_deref(),
+        sort_order.unwrap_or(0),
+        eff_lang,
+        eff_stt_provider,
+        eff_stt_model,
+        eff_hybrid,
+        eff_patterns,
+    )
+    .map_err(|e| format!("{e:#}"))?;
+    let _ = app.emit("context-modes-changed", saved_id);
+    Ok(saved_id)
 }
 
 #[tauri::command]
 fn delete_context_mode(app: tauri::AppHandle, id: i64) -> Result<(), String> {
-    let mut modes = list_context_modes(app.clone())?;
-    modes.retain(|m| m["id"].as_i64() != Some(id));
-    write_json_array(&app, CONTEXT_MODES_FILE, &modes)
+    let db = open_migrated_db(Some(&app))?;
+    db::delete_context_mode(&db, id).map_err(|e| format!("{e:#}"))?;
+    let _ = app.emit("context-modes-changed", id);
+    Ok(())
 }
 
 #[tauri::command]
 fn set_active_context_mode(app: tauri::AppHandle, id: i64) -> Result<(), String> {
-    let mut modes = list_context_modes(app.clone())?;
-    for m in modes.iter_mut() {
-        m["is_active"] = json!(m["id"].as_i64() == Some(id));
-    }
-    write_json_array(&app, CONTEXT_MODES_FILE, &modes)
+    let _ = open_migrated_db(Some(&app))?;
+    let mut cfg = read_config(&app).unwrap_or_default();
+    cfg.active_context_mode_id = id;
+    config::save(&cfg).map_err(|e| format!("{e:#}"))?;
+    let _ = app.emit("context-modes-changed", id);
+    let _ = app.emit(
+        "config-changed",
+        json!({
+            "language": cfg.language,
+            "stt_provider": cfg.stt_provider,
+            "active_context_mode_id": id,
+            "android_live_typing": cfg.android_live_typing,
+        }),
+    );
+    Ok(())
 }
 
 #[tauri::command]
-fn list_vocabulary_profiles(app: tauri::AppHandle) -> Result<Vec<Value>, String> {
-    let mut profiles = read_json_array(&app, VOCABULARY_PROFILES_FILE);
-    if profiles.is_empty() {
-        profiles = default_vocabulary_profiles();
-        let _ = write_json_array(&app, VOCABULARY_PROFILES_FILE, &profiles);
-    }
-    Ok(profiles)
+fn list_vocabulary_profiles(app: tauri::AppHandle) -> Result<Vec<db::VocabularyProfileRow>, String> {
+    let db = open_migrated_db(Some(&app))?;
+    db::list_vocabulary_profiles(&db).map_err(|e| format!("{e:#}"))
 }
 
 #[tauri::command]
@@ -1985,56 +2101,27 @@ fn save_vocabulary_profile(
     terms: Vec<String>,
     is_active: bool,
 ) -> Result<i64, String> {
-    let mut profiles = list_vocabulary_profiles(app.clone())?;
-    let target_id = id.unwrap_or_else(|| next_id(&profiles));
-    if let Some(pos) = profiles.iter().position(|p| p["id"].as_i64() == Some(target_id)) {
-        profiles[pos] = json!({
-            "id": target_id,
-            "name": name,
-            "description": description,
-            "terms": terms,
-            "is_active": is_active,
-        });
-    } else {
-        profiles.push(json!({
-            "id": target_id,
-            "name": name,
-            "description": description,
-            "terms": terms,
-            "is_active": is_active,
-        }));
-    }
-    write_json_array(&app, VOCABULARY_PROFILES_FILE, &profiles)?;
-    Ok(target_id)
+    let db = open_migrated_db(Some(&app))?;
+    db::save_vocabulary_profile(&db, id, &name, &description, &terms, is_active)
+        .map_err(|e| format!("{e:#}"))
 }
 
 #[tauri::command]
 fn toggle_vocabulary_profile(app: tauri::AppHandle, id: i64) -> Result<bool, String> {
-    let mut profiles = list_vocabulary_profiles(app.clone())?;
-    let mut next = false;
-    for p in profiles.iter_mut() {
-        if p["id"].as_i64() == Some(id) {
-            let cur = p.get("is_active").and_then(|v| v.as_bool()).unwrap_or(false);
-            next = !cur;
-            p["is_active"] = json!(next);
-            break;
-        }
-    }
-    write_json_array(&app, VOCABULARY_PROFILES_FILE, &profiles)?;
-    Ok(next)
+    let db = open_migrated_db(Some(&app))?;
+    db::toggle_vocabulary_profile(&db, id).map_err(|e| format!("{e:#}"))
 }
 
 #[tauri::command]
 fn delete_vocabulary_profile(app: tauri::AppHandle, id: i64) -> Result<(), String> {
-    let mut profiles = list_vocabulary_profiles(app.clone())?;
-    profiles.retain(|p| p["id"].as_i64() != Some(id));
-    write_json_array(&app, VOCABULARY_PROFILES_FILE, &profiles)
+    let db = open_migrated_db(Some(&app))?;
+    db::delete_vocabulary_profile(&db, id).map_err(|e| format!("{e:#}"))
 }
 
 #[tauri::command]
 async fn prune_unpinned_cloud_audio() -> Result<u32, String> {
     let cfg = config::load();
-    let db = db::open().map_err(|e| format!("{e:#}"))?;
+    let db = open_migrated_db(None)?;
     webdav::prune_unpinned_cloud_audio(&db, &cfg).await.map_err(|e| format!("{e:#}"))
 }
 
@@ -2044,35 +2131,53 @@ async fn rerun_transcription(
     provider: String,
     model: String,
     mode: String,
+    language: Option<String>,
     custom_vocabulary: Option<Vec<String>>,
 ) -> Result<db::TranscriptionTryRow, String> {
     let cfg = config::load();
-    let db = db::open().map_err(|e| format!("{e:#}"))?;
+    let db = open_migrated_db(None)?;
 
     let dir = config::recordings_dir().map_err(|e| format!("{e:#}"))?;
     let opus_path = dir.join(format!("{recording_id}.opus"));
     let wav_path = dir.join(format!("{recording_id}.wav"));
-    let audio_bytes = if opus_path.exists() {
-        std::fs::read(&opus_path).map_err(|e| format!("reading opus audio: {e:#}"))?
+    let (audio_bytes, is_wav) = if opus_path.exists() {
+        (
+            std::fs::read(&opus_path).map_err(|e| format!("reading opus audio: {e:#}"))?,
+            false,
+        )
     } else if wav_path.exists() {
-        std::fs::read(&wav_path).map_err(|e| format!("reading wav audio: {e:#}"))?
+        (
+            std::fs::read(&wav_path).map_err(|e| format!("reading wav audio: {e:#}"))?,
+            true,
+        )
+    } else if cfg.webdav_enabled {
+        let client = webdav::WebdavClient::from_config(&cfg).map_err(|e| format!("{e:#}"))?;
+        let remote_audio = format!("audio/{recording_id}.opus");
+        let bytes = client
+            .get_file(&remote_audio)
+            .await
+            .map_err(|e| format!("downloading audio from cloud: {e:#}"))?;
+        let _ = std::fs::write(&opus_path, &bytes);
+        (bytes, false)
     } else {
-        if cfg.webdav_enabled {
-            let client = webdav::WebdavClient::from_config(&cfg).map_err(|e| format!("{e:#}"))?;
-            let remote_audio = format!("audio/{recording_id}.opus");
-            let bytes = client.get_file(&remote_audio).await.map_err(|e| format!("downloading audio from cloud: {e:#}"))?;
-            let _ = std::fs::write(&opus_path, &bytes);
-            bytes
-        } else {
-            return Err("Audio file not found".to_string());
-        }
+        return Err("Audio file not found".to_string());
     };
 
     let vocab = custom_vocabulary.unwrap_or_default();
-    let is_coding = mode.to_lowercase().contains("tech") || mode.to_lowercase().contains("code");
+    let prov_lc = provider.trim().to_ascii_lowercase();
+    let eff_lang = language
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .unwrap_or(&cfg.language)
+        .to_string();
+    let is_coding = eff_lang == "bn-IN-tech"
+        || mode.to_lowercase().contains("tech")
+        || mode.to_lowercase().contains("code")
+        || mode.to_lowercase().contains("coding");
 
     let t_start = Instant::now();
-    let (transcript, final_model) = if provider.to_lowercase() == "gemini" {
+    let (transcript, final_model) = if prov_lc == "gemini" {
         if model == "gemini-auto-fallback" || model.trim().is_empty() {
             gemini::transcribe_with_fallback(
                 &cfg,
@@ -2098,13 +2203,65 @@ async fn rerun_transcription(
             .map_err(|e| format!("{e:#}"))?;
             (text, model.clone())
         }
+    } else if prov_lc == "tinyasr" {
+        if !is_wav && audio_bytes.starts_with(b"OggS") {
+            return Err("Offline TinyASR re-transcription currently requires a WAV recording; Opus decoding will be added in a follow-up update.".into());
+        }
+        let cursor = std::io::Cursor::new(audio_bytes);
+        let mut reader = hound::WavReader::new(cursor).map_err(|e| format!("reading WAV for TinyASR: {e}"))?;
+        let spec = reader.spec();
+        let samples_i16: Vec<i16> = reader
+            .samples::<i16>()
+            .collect::<std::result::Result<Vec<_>, _>>()
+            .map_err(|e| format!("decoding WAV samples: {e}"))?;
+        let mono_i16: Vec<i16> = if spec.channels <= 1 {
+            samples_i16
+        } else {
+            let ch = spec.channels as usize;
+            samples_i16
+                .chunks_exact(ch)
+                .map(|f| (f.iter().map(|&s| s as i32).sum::<i32>() / ch as i32) as i16)
+                .collect()
+        };
+        let local_lang = if model_registry::is_bengali_lang(&eff_lang) {
+            eff_lang.clone()
+        } else {
+            cfg.tinyasr_language.clone()
+        };
+        let beam = cfg.tinyasr_beam;
+        let low_cpu = cfg.tinyasr_low_cpu;
+        let hotwords = vocab.clone();
+        let text = tokio::task::spawn_blocking(move || {
+            local_asr::transcribe_i16_audio(&mono_i16, spec.sample_rate, &local_lang, beam, low_cpu, &hotwords)
+        })
+        .await
+        .map_err(|je| format!("TinyASR rerun worker failed: {je}"))?
+        .map_err(|e| format!("{e:#}"))?;
+        (text, "bn.tzf".to_string())
     } else {
-        let text = groq::transcribe(&cfg, audio_bytes, &vocab, None)
+        let pref_model = if model.trim().is_empty() {
+            None
+        } else {
+            Some(model.as_str())
+        };
+        let lang_opt = if eff_lang == "auto" {
+            None
+        } else {
+            Some(eff_lang.as_str())
+        };
+        groq::transcribe_with_model(&cfg, audio_bytes, &vocab, pref_model, lang_opt, None)
             .await
-            .map_err(|e| format!("{e:#}"))?;
-        (text, model.clone())
+            .map_err(|e| format!("{e:#}"))?
     };
     let latency_ms = t_start.elapsed().as_millis() as u64;
+
+    let language_codes = if prov_lc == "gemini" {
+        vec!["bn-IN".to_string(), "en-IN".to_string()]
+    } else if prov_lc == "tinyasr" {
+        vec!["bn".to_string()]
+    } else {
+        vec![eff_lang]
+    };
 
     let try_id = db::save_transcription_try(
         &db,
@@ -2112,7 +2269,7 @@ async fn rerun_transcription(
         &provider,
         &final_model,
         &mode,
-        &[mode.clone()],
+        &language_codes,
         &[],
         &transcript,
         latency_ms,
@@ -2140,7 +2297,7 @@ async fn rerun_post_process(
     prompt: String,
 ) -> Result<db::PostProcessTryRow, String> {
     let cfg = config::load();
-    let db = db::open().map_err(|e| format!("{e:#}"))?;
+    let db = open_migrated_db(None)?;
 
     let full = db::get_full_recording(&db, &recording_id)
         .map_err(|e| format!("{e:#}"))?
@@ -2152,21 +2309,38 @@ async fn rerun_post_process(
         .find(|t| t.id == transcription_try_id)
         .ok_or_else(|| "Transcription try not found".to_string())?;
 
+    let prov_lc = provider.trim().to_ascii_lowercase();
+    let eff_model = model_registry::migrate_legacy_model(&prov_lc, &model)
+        .unwrap_or(&model)
+        .to_string();
+
     let t_start = Instant::now();
-    let output = if provider.to_lowercase() == "gemini" {
-        gemini::post_process(
+    let output = match prov_lc.as_str() {
+        "gemini" => gemini::post_process(
             &cfg,
-            &model,
+            &eff_model,
             &prompt,
             &trans_try.transcript_text,
             thinking_level.as_deref(),
         )
         .await
-        .map_err(|e| format!("{e:#}"))?
-    } else {
-        groq::post_process(&cfg, &model, &prompt, &trans_try.transcript_text)
-            .await
-            .map_err(|e| format!("{e:#}"))?
+        .map_err(|e| format!("{e:#}"))?,
+        "cerebras" => groq::cerebras_post_process(
+            &cfg,
+            &eff_model,
+            &prompt,
+            &trans_try.transcript_text,
+        )
+        .await
+        .map_err(|e| format!("{e:#}"))?,
+        _ => groq::post_process(
+            &cfg,
+            &eff_model,
+            &prompt,
+            &trans_try.transcript_text,
+        )
+        .await
+        .map_err(|e| format!("{e:#}"))?,
     };
     let latency_ms = t_start.elapsed().as_millis() as u64;
 
@@ -2176,7 +2350,7 @@ async fn rerun_post_process(
         transcription_try_id,
         &mode_name,
         &provider,
-        &model,
+        &eff_model,
         thinking_level.as_deref(),
         &prompt,
         &output,
@@ -2314,6 +2488,46 @@ async fn list_cerebras_models(api_key: String) -> Result<Vec<String>, String> {
         .map_err(|e| format!("{e:#}"))
 }
 
+#[tauri::command]
+async fn list_gemini_models(api_key: String) -> Result<Vec<String>, String> {
+    model_registry::list_gemini_models(api_key.trim())
+        .await
+        .map_err(|e| format!("{e:#}"))
+}
+
+#[tauri::command]
+fn get_model_registry() -> model_registry::ModelRegistrySnapshot {
+    model_registry::load_registry_cached()
+}
+
+#[tauri::command]
+async fn refresh_model_registry(
+    app: tauri::AppHandle,
+) -> Result<model_registry::ModelRegistrySnapshot, String> {
+    let cfg = read_config(&app).unwrap_or_default();
+    let snap = model_registry::refresh_registry(&cfg).await;
+    let _ = app.emit("model-registry-updated", &snap);
+    Ok(snap)
+}
+
+#[tauri::command]
+fn get_stt_recommendations(
+    language: String,
+    app: tauri::AppHandle,
+) -> Vec<model_registry::SttRecommendation> {
+    if let Ok(dir) = app.path().app_data_dir() {
+        config::set_android_app_dir(dir);
+    }
+    let cfg = read_config(&app).unwrap_or_default();
+    let bn_installed = model_manager::is_pack_installed(model_manager::BENGALI_PACK_ID);
+    model_registry::recommend_stt_for_language(
+        &language,
+        bn_installed,
+        cfg.has_gemini_key(),
+        cfg.has_api_key(),
+    )
+}
+
 // ---------- Local On-Device TinyASR Model Manager Commands ----------
 
 #[tauri::command]
@@ -2427,6 +2641,11 @@ pub struct ProcessAudioOptions {
     pub thinking_level: Option<String>,
     pub selected_text: Option<String>,
     pub stt_provider: Option<String>,
+    pub stt_model: Option<String>,
+    pub hybrid_cleanup_enabled: Option<bool>,
+    pub pre_transcribed_text: Option<String>,
+    pub app_pkg: Option<String>,
+    pub app_name: Option<String>,
 }
 
 #[derive(Debug, serde::Serialize, Default)]
@@ -2437,6 +2656,7 @@ pub struct ProcessAudioResult {
     pub active_text: String,
     pub transcription_try_id: i64,
     pub post_process_try_id: Option<i64>,
+    pub error: String,
 }
 
 fn wrap_pcm_as_wav(pcm: &[u8], sample_rate: u32) -> Vec<u8> {
@@ -2533,8 +2753,18 @@ async fn process_android_audio(
     // Ensure rustls has a crypto provider installed for this process/thread
     let _ = rustls::crypto::ring::default_provider().install_default();
 
-    if pcm_bytes.is_empty() {
-        return ProcessAudioResult::default();
+    let pre_text = opts
+        .pre_transcribed_text
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(|s| s.to_string());
+
+    if pcm_bytes.is_empty() && pre_text.is_none() {
+        return ProcessAudioResult {
+            error: "No audio captured.".to_string(),
+            ..Default::default()
+        };
     }
 
     let samples: Vec<i16> = pcm_bytes
@@ -2542,64 +2772,29 @@ async fn process_android_audio(
         .map(|c| i16::from_le_bytes([c[0], c[1]]))
         .collect();
 
-    let duration_ms = if sample_rate > 0 {
+    let duration_ms = if sample_rate > 0 && !samples.is_empty() {
         ((samples.len() as u64) * 1000) / (sample_rate as u64)
     } else {
         0
     };
 
-    let opus = if sample_rate == 16000 {
-        opus_encoder::encode_pcm_to_ogg_opus(&samples).unwrap_or_default()
-    } else {
-        Vec::new()
-    };
-
-    let wav_fallback = if opus.is_empty() {
-        wrap_pcm_as_wav(&pcm_bytes, sample_rate)
-    } else {
-        Vec::new()
-    };
-
-    let primary_audio: &[u8] = if !opus.is_empty() {
-        &opus
-    } else {
-        &wav_fallback
-    };
-
     let cfg = config::load();
-    let db = match db::open() {
+    let db = match open_migrated_db(None) {
         Ok(d) => d,
         Err(e) => {
             tracing::error!("failed to open db on android: {e:#}");
-            return ProcessAudioResult::default();
+            return ProcessAudioResult {
+                error: format!("Database error: {e}"),
+                ..Default::default()
+            };
         }
     };
 
     let recording_id = uuid::Uuid::new_v4().to_string();
-    let audio_file_name = if !opus.is_empty() {
-        format!("{recording_id}.opus")
-    } else {
-        format!("{recording_id}.wav")
-    };
-
-    if let Ok(dir) = config::recordings_dir() {
-        let p = dir.join(&audio_file_name);
-        let _ = std::fs::write(&p, primary_audio);
-    }
-
-    let _ = db::save_recording(
-        &db,
-        &recording_id,
-        &audio_file_name,
-        duration_ms,
-        primary_audio.len() as u64,
-        false,
-        Some("android.ime"),
-        Some("Bulbul Keyboard"),
-    );
-
     let active_mode_id = opts.context_mode_id.unwrap_or(cfg.active_context_mode_id);
-    let context_mode = db::get_context_mode(&db, active_mode_id).ok().flatten()
+    let context_mode = db::get_context_mode(&db, active_mode_id)
+        .ok()
+        .flatten()
         .or_else(|| db::list_context_modes(&db).ok().and_then(|modes| modes.into_iter().next()));
 
     // Resolve vocabulary based on options
@@ -2635,41 +2830,158 @@ async fn process_android_audio(
         }
     }
 
-    let lang_req = opts.language.as_deref().unwrap_or("auto");
-    let lang = if lang_req != "auto" && !lang_req.trim().is_empty() {
-        lang_req
-    } else {
-        &cfg.language
-    };
+    // Mode-centric Phase 1 resolution (explicit option > active context mode > global config)
+    let mode_lang = context_mode
+        .as_ref()
+        .map(|m| m.language.as_str())
+        .filter(|s| !s.trim().is_empty() && *s != "auto");
+    let lang = opts
+        .language
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty() && *s != "auto")
+        .or(mode_lang)
+        .unwrap_or(cfg.language.as_str());
 
+    let mode_stt_provider = context_mode
+        .as_ref()
+        .map(|m| m.stt_provider.as_str())
+        .filter(|s| !s.trim().is_empty() && *s != "auto");
     let requested_provider = opts
         .stt_provider
         .as_deref()
-        .filter(|s| !s.trim().is_empty())
-        .unwrap_or(&cfg.stt_provider);
-    let use_local = local_asr::is_local_provider(requested_provider);
-    let use_hybrid = local_asr::is_hybrid_provider(requested_provider);
+        .map(str::trim)
+        .filter(|s| !s.is_empty() && *s != "auto")
+        .or(mode_stt_provider)
+        .unwrap_or(cfg.stt_provider.as_str());
 
-    let is_bengali_gemini = !use_local && (lang == "bn" || lang == "bn-IN" || lang == "bn-IN-tech" || lang == "auto");
-    let is_coding = lang == "bn-IN-tech" || context_mode.as_ref().map(|m| m.name.to_lowercase().contains("code")).unwrap_or(false);
-    let phase1_mode = opts.phase1_mode.as_deref()
-        .unwrap_or_else(|| context_mode.as_ref().map(|m| m.default_phase1_mode.as_str()).unwrap_or("smart"));
+    let requested_stt_model = opts
+        .stt_model
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .or_else(|| {
+            context_mode
+                .as_ref()
+                .map(|m| m.stt_model.as_str())
+                .filter(|s| !s.trim().is_empty())
+        });
 
-    let has_gemini = !cfg.gemini_api_key.trim().is_empty();
-    let has_groq = !cfg.groq_api_key.trim().is_empty();
-    let use_gemini = !use_local && (is_bengali_gemini || (!has_groq && has_gemini));
+    let use_local = pre_text.is_some() || local_asr::is_local_provider(requested_provider);
+    let use_hybrid = local_asr::is_hybrid_provider(requested_provider)
+        || opts
+            .hybrid_cleanup_enabled
+            .or_else(|| context_mode.as_ref().map(|m| m.hybrid_cleanup_enabled))
+            .unwrap_or(false);
+
+    let has_gemini = cfg.has_gemini_key();
+    let has_groq = cfg.has_api_key();
+
+    // Only explicit Bengali tags prefer Gemini unconditionally; "auto" respects whichever key is configured
+    // so Groq-only users are never blocked trying to call Gemini without a key.
+    let is_explicit_bengali = !use_local && model_registry::is_bengali_lang(lang);
+    let use_gemini = if use_local {
+        false
+    } else if requested_provider.eq_ignore_ascii_case("gemini") {
+        has_gemini || !has_groq
+    } else if requested_provider.eq_ignore_ascii_case("groq") {
+        false
+    } else if is_explicit_bengali {
+        has_gemini
+    } else {
+        has_gemini && !has_groq
+    };
+
+    let mode_name_lc = context_mode
+        .as_ref()
+        .map(|m| m.name.to_lowercase())
+        .unwrap_or_default();
+    let is_coding = lang == "bn-IN-tech"
+        || mode_name_lc.contains("code")
+        || mode_name_lc.contains("coding")
+        || mode_name_lc.contains("tech");
+    let phase1_mode = opts
+        .phase1_mode
+        .as_deref()
+        .unwrap_or_else(|| {
+            context_mode
+                .as_ref()
+                .map(|m| m.default_phase1_mode.as_str())
+                .unwrap_or("smart")
+        });
+
+    let app_pkg = opts
+        .app_pkg
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .unwrap_or("android.ime");
+    let app_name = opts
+        .app_name
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .unwrap_or("Bulbul Keyboard");
+
+    let initial_audio_name = format!("{recording_id}.opus");
+    let _ = db::save_recording(
+        &db,
+        &recording_id,
+        &initial_audio_name,
+        duration_ms,
+        0,
+        false,
+        Some(app_pkg),
+        Some(app_name),
+    );
+
+    // Encode audio immediately ONLY when uploading to cloud STT; local TinyASR paths
+    // defer archival Opus encoding off the critical text-insertion path.
+    let cloud_audio: Option<Vec<u8>> = if !use_local && !samples.is_empty() {
+        let opus = if sample_rate == 16000 {
+            opus_encoder::encode_pcm_to_ogg_opus(&samples).unwrap_or_default()
+        } else {
+            Vec::new()
+        };
+        if !opus.is_empty() {
+            Some(opus)
+        } else {
+            Some(wrap_pcm_as_wav(&pcm_bytes, sample_rate))
+        }
+    } else {
+        None
+    };
 
     let t_stt_start = Instant::now();
     let mut model_used = if use_local {
         "bn.tzf".to_string()
     } else if use_gemini {
-        "gemini-3.5-transcribe".to_string()
+        requested_stt_model
+            .unwrap_or("gemini-3.5-transcribe")
+            .to_string()
     } else {
-        "whisper-large-v3".to_string()
+        requested_stt_model
+            .unwrap_or("whisper-large-v3-turbo")
+            .to_string()
+    };
+    let mut used_provider_name = if use_local {
+        "tinyasr"
+    } else if use_gemini {
+        "gemini"
+    } else {
+        "groq"
     };
 
-    let transcript = if use_local {
-        // TinyASR v10 accepts one explicit language (never "auto").
+    let transcript = if let Some(ready) = pre_text {
+        local_asr::normalize_bengali_punctuation(&ready)
+    } else if use_local {
+        if !model_manager::is_pack_installed(model_manager::BENGALI_PACK_ID) {
+            return ProcessAudioResult {
+                recording_id,
+                error: "Bengali TinyASR model is not installed yet. Download it from Settings → Local Models.".to_string(),
+                ..Default::default()
+            };
+        }
         let local_lang = match local_asr::normalize_tinyasr_lang(lang) {
             Ok(l) => l.to_string(),
             Err(_) => cfg.tinyasr_language.clone(),
@@ -2680,12 +2992,15 @@ async fn process_android_audio(
         let hotwords = vocabulary.clone();
         match tokio::task::spawn_blocking(move || {
             local_asr::transcribe_pcm_16k(&pcm_f32, &local_lang, beam, low_cpu, &hotwords)
-        }).await {
-            Ok(Ok(t)) => t,
+        })
+        .await
+        {
+            Ok(Ok(t)) => local_asr::normalize_bengali_punctuation(&t),
             Ok(Err(e)) => {
                 tracing::error!("Android TinyASR failed: {e:#}");
                 return ProcessAudioResult {
                     recording_id,
+                    error: format!("TinyASR error: {e}"),
                     ..Default::default()
                 };
             }
@@ -2693,14 +3008,23 @@ async fn process_android_audio(
                 tracing::error!("Android TinyASR worker failed: {je}");
                 return ProcessAudioResult {
                     recording_id,
+                    error: format!("TinyASR worker error: {je}"),
                     ..Default::default()
                 };
             }
         }
     } else if use_gemini {
+        if !has_gemini {
+            return ProcessAudioResult {
+                recording_id,
+                error: "Gemini API key is missing. Add it in Settings or switch engine.".to_string(),
+                ..Default::default()
+            };
+        }
+        let audio_bytes = cloud_audio.as_deref().unwrap_or(&[]);
         match gemini::transcribe_with_fallback(
             &cfg,
-            primary_audio,
+            audio_bytes,
             &vocabulary,
             is_coding,
             Some(phase1_mode),
@@ -2708,25 +3032,38 @@ async fn process_android_audio(
             |failed, next, code| {
                 tracing::warn!("Android Gemini fallback: {failed} failed ({code}), trying {next}...");
             },
-        ).await {
+        )
+        .await
+        {
             Ok((t, m)) => {
                 model_used = m;
+                used_provider_name = "gemini";
                 t
             }
             Err(e) => {
                 tracing::error!("Android Gemini STT fallback chain exhausted: {e:#}");
-                // Strict rule: Bengali/Banglish NEVER falls back to Groq Whisper
-                if !is_bengali_gemini && has_groq {
-                    tracing::info!("Non-Bengali audio: trying Groq Whisper as secondary fallback");
-                    match groq::transcribe(&cfg, primary_audio.to_vec(), &vocabulary, None).await {
-                        Ok(t) => {
-                            model_used = "whisper-large-v3".to_string();
+                if !is_explicit_bengali && has_groq {
+                    let lang_opt = if lang == "auto" { None } else { Some(lang) };
+                    match groq::transcribe_with_model(
+                        &cfg,
+                        audio_bytes.to_vec(),
+                        &vocabulary,
+                        requested_stt_model,
+                        lang_opt,
+                        None,
+                    )
+                    .await
+                    {
+                        Ok((t, gm)) => {
+                            model_used = gm;
+                            used_provider_name = "groq";
                             t
                         }
                         Err(ge) => {
                             tracing::error!("Android Groq fallback also failed: {ge:#}");
                             return ProcessAudioResult {
                                 recording_id,
+                                error: format!("Gemini failed ({e}); Groq fallback failed ({ge})"),
                                 ..Default::default()
                             };
                         }
@@ -2734,34 +3071,61 @@ async fn process_android_audio(
                 } else {
                     return ProcessAudioResult {
                         recording_id,
+                        error: format!("Gemini transcription failed: {e}"),
                         ..Default::default()
                     };
                 }
             }
         }
     } else {
-        match groq::transcribe(&cfg, primary_audio.to_vec(), &vocabulary, None).await {
-            Ok(t) => t,
+        if !has_groq {
+            return ProcessAudioResult {
+                recording_id,
+                error: "Groq API key is missing. Add it in Settings or switch engine.".to_string(),
+                ..Default::default()
+            };
+        }
+        let audio_bytes = cloud_audio.as_deref().unwrap_or(&[]);
+        let lang_opt = if lang == "auto" { None } else { Some(lang) };
+        match groq::transcribe_with_model(
+            &cfg,
+            audio_bytes.to_vec(),
+            &vocabulary,
+            requested_stt_model,
+            lang_opt,
+            None,
+        )
+        .await
+        {
+            Ok((t, gm)) => {
+                model_used = gm;
+                used_provider_name = "groq";
+                t
+            }
             Err(e) => {
                 tracing::warn!("Android Groq STT failed ({e:#}), trying Gemini fallback if available");
                 if has_gemini {
                     match gemini::transcribe_with_fallback(
                         &cfg,
-                        primary_audio,
+                        audio_bytes,
                         &vocabulary,
                         is_coding,
                         Some(phase1_mode),
                         None,
                         |_, _, _| {},
-                    ).await {
+                    )
+                    .await
+                    {
                         Ok((t, m)) => {
                             model_used = m;
+                            used_provider_name = "gemini";
                             t
                         }
                         Err(ge) => {
                             tracing::error!("Android Gemini fallback also failed: {ge:#}");
                             return ProcessAudioResult {
                                 recording_id,
+                                error: format!("Groq failed ({e}); Gemini fallback failed ({ge})"),
                                 ..Default::default()
                             };
                         }
@@ -2769,6 +3133,7 @@ async fn process_android_audio(
                 } else {
                     return ProcessAudioResult {
                         recording_id,
+                        error: format!("Groq transcription failed: {e}"),
                         ..Default::default()
                     };
                 }
@@ -2778,16 +3143,15 @@ async fn process_android_audio(
 
     let t_stt_ms = t_stt_start.elapsed().as_millis() as u64;
 
-    let provider_name = if use_local {
-        "tinyasr"
-    } else if is_bengali_gemini {
-        "gemini"
-    } else {
-        "groq"
-    };
-    let language_codes = if use_local {
+    // Apply post-STT dictionary replacements & snippets from SQLite RegexCache.
+    let (after_dict, dict_hits) = regex_cache().apply_dictionary(&db, &transcript);
+    let _ = db::bump_dictionary_hits(&db, &dict_hits);
+    let (after_snips, _snip_hits) = regex_cache().apply_snippets(&db, &after_dict);
+    let transcript = after_snips;
+
+    let language_codes = if used_provider_name == "tinyasr" {
         vec![cfg.tinyasr_language.clone()]
-    } else if is_bengali_gemini {
+    } else if used_provider_name == "gemini" {
         vec!["bn-IN".to_string(), "en-IN".to_string()]
     } else {
         vec![lang.to_string()]
@@ -2796,16 +3160,70 @@ async fn process_android_audio(
     let transcription_try_id = db::save_transcription_try(
         &db,
         &recording_id,
-        provider_name,
+        used_provider_name,
         &model_used,
         phase1_mode,
         &language_codes,
         &active_vocab_ids,
         &transcript,
         t_stt_ms,
-    ).unwrap_or(0);
+    )
+    .unwrap_or(0);
 
-    if transcript.trim().is_empty() || (!use_local && !is_bengali_gemini && groq::is_likely_hallucination(&transcript)) {
+    // Spawn archival audio write + optional WebDAV sync asynchronously off the critical path.
+    if !samples.is_empty() || cloud_audio.is_some() {
+        let rec_id_bg = recording_id.clone();
+        let db_bg = db.clone();
+        let cfg_bg = cfg.clone();
+        tauri::async_runtime::spawn(async move {
+            let encoded_res = if let Some(pre) = cloud_audio {
+                let is_wav = pre.starts_with(b"RIFF");
+                (pre, is_wav)
+            } else {
+                tokio::task::spawn_blocking(move || {
+                    let opus = if sample_rate == 16000 {
+                        opus_encoder::encode_pcm_to_ogg_opus(&samples).unwrap_or_default()
+                    } else {
+                        Vec::new()
+                    };
+                    if !opus.is_empty() {
+                        (opus, false)
+                    } else {
+                        (wrap_pcm_as_wav(&pcm_bytes, sample_rate), true)
+                    }
+                })
+                .await
+                .unwrap_or_else(|_| (Vec::new(), false))
+            };
+            let (bytes, is_wav) = encoded_res;
+            if !bytes.is_empty() {
+                if let Ok(dir) = config::recordings_dir() {
+                    let _ = std::fs::create_dir_all(&dir);
+                    let fname = if is_wav {
+                        format!("{rec_id_bg}.wav")
+                    } else {
+                        format!("{rec_id_bg}.opus")
+                    };
+                    let p = dir.join(&fname);
+                    if std::fs::write(&p, &bytes).is_ok() {
+                        let sz = bytes.len() as i64;
+                        let conn = db_bg.lock();
+                        let _ = conn.execute(
+                            "UPDATE recordings SET audio_file_path = ?, file_size_bytes = ? WHERE id = ?",
+                            rusqlite::params![fname, sz, rec_id_bg],
+                        );
+                    }
+                    if cfg_bg.webdav_enabled && cfg_bg.webdav_auto_sync {
+                        let _ = webdav::run_sync(&db_bg, &cfg_bg, &dir).await;
+                    }
+                }
+            }
+        });
+    }
+
+    if transcript.trim().is_empty()
+        || (used_provider_name == "groq" && groq::is_likely_hallucination(&transcript))
+    {
         return ProcessAudioResult {
             recording_id,
             transcription_try_id,
@@ -2817,18 +3235,49 @@ async fn process_android_audio(
     let mut post_process_try_id = None;
     let mut phase2_processed_text = String::new();
 
-    // Check if user spoke a voice command on selected text
-    if let Some(sel) = opts.selected_text.as_deref().filter(|s| !s.trim().is_empty()) {
+    // Honor explicit P2: OFF even on selection voice-edit.
+    let allow_p2 = opts.phase2_enabled.unwrap_or(true);
+    if let (true, Some(sel)) = (
+        allow_p2,
+        opts.selected_text.as_deref().filter(|s| !s.trim().is_empty()),
+    ) {
         let meta_prompt = "You are an expert editor. Follow the user's spoken instruction to transform the input text. Output ONLY the transformed text without preamble or quotes.";
         let input_content = format!("User Instruction: {}\n\nInput Text:\n{}", transcript, sel);
-        let provider = opts.phase2_provider.as_deref().unwrap_or("gemini");
-        let model = opts.phase2_model.as_deref().unwrap_or("gemini-3.8-flash");
+        let provider = opts
+            .phase2_provider
+            .as_deref()
+            .or_else(|| context_mode.as_ref().map(|m| m.phase2_provider.as_str()))
+            .unwrap_or("gemini");
+        let prov_lc = provider.trim().to_ascii_lowercase();
+        let raw_model = opts
+            .phase2_model
+            .as_deref()
+            .or_else(|| context_mode.as_ref().map(|m| m.phase2_model.as_str()))
+            .unwrap_or(if prov_lc == "cerebras" {
+                groq::DEFAULT_CEREBRAS_MODEL
+            } else if prov_lc == "groq" {
+                "openai/gpt-oss-120b"
+            } else {
+                "gemini-3.8-flash"
+            });
+        let eff_model = model_registry::migrate_legacy_model(&prov_lc, raw_model)
+            .unwrap_or(raw_model)
+            .to_string();
         let t_p2 = Instant::now();
 
-        let p2_res = if provider.to_lowercase() == "gemini" {
-            gemini::post_process(&cfg, model, meta_prompt, &input_content, opts.thinking_level.as_deref()).await
-        } else {
-            groq::post_process(&cfg, model, meta_prompt, &input_content).await
+        let p2_res = match prov_lc.as_str() {
+            "gemini" => {
+                gemini::post_process(
+                    &cfg,
+                    &eff_model,
+                    meta_prompt,
+                    &input_content,
+                    opts.thinking_level.as_deref(),
+                )
+                .await
+            }
+            "cerebras" => groq::cerebras_post_process(&cfg, &eff_model, meta_prompt, &input_content).await,
+            _ => groq::post_process(&cfg, &eff_model, meta_prompt, &input_content).await,
         };
         let p2_lat = t_p2.elapsed().as_millis() as u64;
 
@@ -2840,12 +3289,13 @@ async fn process_android_audio(
                     transcription_try_id,
                     "Voice Edit Selection",
                     provider,
-                    model,
+                    &eff_model,
                     opts.thinking_level.as_deref(),
                     meta_prompt,
                     &out,
                     p2_lat,
-                ).unwrap_or(0);
+                )
+                .unwrap_or(0);
                 post_process_try_id = Some(pid);
                 phase2_processed_text = out;
             }
@@ -2857,22 +3307,40 @@ async fn process_android_audio(
 
         if should_post_process {
             let cm = context_mode.as_ref();
-            let provider = opts.phase2_provider.as_deref()
+            let provider = opts
+                .phase2_provider
+                .as_deref()
                 .or_else(|| cm.map(|m| m.phase2_provider.as_str()))
                 .unwrap_or("gemini");
-            let model = opts.phase2_model.as_deref()
+            let prov_lc = provider.trim().to_ascii_lowercase();
+            let raw_model = opts
+                .phase2_model
+                .as_deref()
                 .or_else(|| cm.map(|m| m.phase2_model.as_str()))
-                .unwrap_or("gemini-3.8-flash");
-            let think = opts.thinking_level.as_deref()
+                .unwrap_or(if prov_lc == "cerebras" {
+                    groq::DEFAULT_CEREBRAS_MODEL
+                } else if prov_lc == "groq" {
+                    "openai/gpt-oss-120b"
+                } else {
+                    "gemini-3.8-flash"
+                });
+            let eff_model = model_registry::migrate_legacy_model(&prov_lc, raw_model)
+                .unwrap_or(raw_model)
+                .to_string();
+            let think = opts
+                .thinking_level
+                .as_deref()
                 .or_else(|| cm.and_then(|m| m.thinking_level.as_deref()));
-            let prompt = cm.map(|m| m.system_prompt.as_str()).unwrap_or("Clean up and format this text nicely.");
+            let prompt = cm
+                .map(|m| m.system_prompt.as_str())
+                .unwrap_or("Clean up and format this text nicely.");
             let mode_name = cm.map(|m| m.name.as_str()).unwrap_or("Custom");
 
             let t_p2 = Instant::now();
-            let p2_res = if provider.to_lowercase() == "gemini" {
-                gemini::post_process(&cfg, model, prompt, &transcript, think).await
-            } else {
-                groq::post_process(&cfg, model, prompt, &transcript).await
+            let p2_res = match prov_lc.as_str() {
+                "gemini" => gemini::post_process(&cfg, &eff_model, prompt, &transcript, think).await,
+                "cerebras" => groq::cerebras_post_process(&cfg, &eff_model, prompt, &transcript).await,
+                _ => groq::post_process(&cfg, &eff_model, prompt, &transcript).await,
             };
             let p2_lat = t_p2.elapsed().as_millis() as u64;
 
@@ -2884,12 +3352,13 @@ async fn process_android_audio(
                         transcription_try_id,
                         mode_name,
                         provider,
-                        model,
+                        &eff_model,
                         think,
                         prompt,
                         &out,
                         p2_lat,
-                    ).unwrap_or(0);
+                    )
+                    .unwrap_or(0);
                     post_process_try_id = Some(pid);
                     phase2_processed_text = out;
                 }
@@ -2909,7 +3378,8 @@ async fn process_android_audio(
                     local_asr::HYBRID_BANGLISH_CLEANUP_PROMPT,
                     &hy_out,
                     hy_ms,
-                ).unwrap_or(0);
+                )
+                .unwrap_or(0);
                 post_process_try_id = Some(pid);
                 phase2_processed_text = hy_out;
             }
@@ -2928,17 +3398,6 @@ async fn process_android_audio(
         let _ = db::sync_legacy_dictations_from_recordings(&conn);
     }
 
-    // Auto-sync in background if enabled
-    if cfg.webdav_enabled && cfg.webdav_auto_sync {
-        let db_sync = db.clone();
-        let cfg_sync = cfg.clone();
-        tauri::async_runtime::spawn(async move {
-            if let Ok(dir) = config::recordings_dir() {
-                let _ = webdav::run_sync(&db_sync, &cfg_sync, &dir).await;
-            }
-        });
-    }
-
     ProcessAudioResult {
         recording_id,
         phase1_raw_text,
@@ -2946,6 +3405,7 @@ async fn process_android_audio(
         active_text,
         transcription_try_id,
         post_process_try_id,
+        error: String::new(),
     }
 }
 
@@ -2978,19 +3438,23 @@ async fn transform_android_selection(
         get_action_prompt(&action_type)
     };
 
-    let model = if !cfg.gemini_api_key.trim().is_empty() {
-        "gemini-2.5-flash"
-    } else {
-        "llama-3.3-70b-versatile"
-    };
-
-    if !cfg.gemini_api_key.trim().is_empty() {
-        match gemini::post_process(&cfg, model, &prompt, &selected_text, None).await {
+    if cfg.has_gemini_key() {
+        match gemini::post_process(&cfg, "gemini-3.8-flash", &prompt, &selected_text, None).await {
             Ok(out) if !out.trim().is_empty() => out,
             _ => selected_text,
         }
-    } else if !cfg.groq_api_key.trim().is_empty() {
-        match groq::post_process(&cfg, model, &prompt, &selected_text).await {
+    } else if cfg.has_api_key() {
+        match groq::post_process(&cfg, "openai/gpt-oss-120b", &prompt, &selected_text).await {
+            Ok(out) if !out.trim().is_empty() => out,
+            _ => selected_text,
+        }
+    } else if cfg.has_cerebras_key() {
+        let m = if cfg.cerebras_model.trim().is_empty() {
+            groq::DEFAULT_CEREBRAS_MODEL
+        } else {
+            cfg.cerebras_model.trim()
+        };
+        match groq::cerebras_post_process(&cfg, m, &prompt, &selected_text).await {
             Ok(out) if !out.trim().is_empty() => out,
             _ => selected_text,
         }
@@ -3008,7 +3472,7 @@ async fn rerun_android_phase2(
     thinking_level: Option<String>,
 ) -> String {
     let cfg = config::load();
-    let db = match db::open() {
+    let db = match open_migrated_db(None) {
         Ok(d) => d,
         Err(_) => return String::new(),
     };
@@ -3023,20 +3487,41 @@ async fn rerun_android_phase2(
         None => return String::new(),
     };
 
-    let mode = db::get_context_mode(&db, mode_id).ok().flatten()
+    let mode = db::get_context_mode(&db, mode_id)
+        .ok()
+        .flatten()
         .or_else(|| db::list_context_modes(&db).ok().and_then(|ms| ms.into_iter().next()));
 
     let mode_name = mode.as_ref().map(|m| m.name.clone()).unwrap_or_else(|| "Custom".to_string());
-    let provider = provider_override.or_else(|| mode.as_ref().map(|m| m.phase2_provider.clone())).unwrap_or_else(|| "gemini".to_string());
-    let model = model_override.or_else(|| mode.as_ref().map(|m| m.phase2_model.clone())).unwrap_or_else(|| "gemini-2.5-flash".to_string());
+    let provider = provider_override
+        .or_else(|| mode.as_ref().map(|m| m.phase2_provider.clone()))
+        .unwrap_or_else(|| "gemini".to_string());
+    let prov_lc = provider.trim().to_ascii_lowercase();
+    let raw_model = model_override
+        .or_else(|| mode.as_ref().map(|m| m.phase2_model.clone()))
+        .unwrap_or_else(|| {
+            if prov_lc == "cerebras" {
+                groq::DEFAULT_CEREBRAS_MODEL.to_string()
+            } else if prov_lc == "groq" {
+                "openai/gpt-oss-120b".to_string()
+            } else {
+                "gemini-3.8-flash".to_string()
+            }
+        });
+    let model = model_registry::migrate_legacy_model(&prov_lc, &raw_model)
+        .unwrap_or(&raw_model)
+        .to_string();
     let think = thinking_level.or_else(|| mode.as_ref().and_then(|m| m.thinking_level.clone()));
-    let prompt = mode.as_ref().map(|m| m.system_prompt.clone()).unwrap_or_else(|| "Clean up and format this text nicely.".to_string());
+    let prompt = mode
+        .as_ref()
+        .map(|m| m.system_prompt.clone())
+        .unwrap_or_else(|| "Clean up and format this text nicely.".to_string());
 
     let t_start = Instant::now();
-    let res = if provider.to_lowercase() == "gemini" {
-        gemini::post_process(&cfg, &model, &prompt, &trans_try.transcript_text, think.as_deref()).await
-    } else {
-        groq::post_process(&cfg, &model, &prompt, &trans_try.transcript_text).await
+    let res = match prov_lc.as_str() {
+        "gemini" => gemini::post_process(&cfg, &model, &prompt, &trans_try.transcript_text, think.as_deref()).await,
+        "cerebras" => groq::cerebras_post_process(&cfg, &model, &prompt, &trans_try.transcript_text).await,
+        _ => groq::post_process(&cfg, &model, &prompt, &trans_try.transcript_text).await,
     };
     let lat = t_start.elapsed().as_millis() as u64;
 
@@ -3116,23 +3601,30 @@ fn toggle_vocabulary_profile_jni(id: i64) -> bool {
 }
 
 fn get_context_modes_json() -> String {
-    let db = match db::open() {
+    let db = match open_migrated_db(None) {
         Ok(d) => d,
         Err(_) => return "[]".to_string(),
     };
     let modes = db::list_context_modes(&db).unwrap_or_default();
-    let list: Vec<Value> = modes.into_iter().map(|m| {
-        json!({
-            "id": m.id,
-            "name": m.name,
-            "icon": m.icon,
-            "default_phase1_mode": m.default_phase1_mode,
-            "phase2_enabled": m.phase2_enabled,
-            "phase2_provider": m.phase2_provider,
-            "phase2_model": m.phase2_model,
-            "thinking_level": m.thinking_level,
+    let list: Vec<Value> = modes
+        .into_iter()
+        .map(|m| {
+            json!({
+                "id": m.id,
+                "name": m.name,
+                "icon": m.icon,
+                "default_phase1_mode": m.default_phase1_mode,
+                "phase2_enabled": m.phase2_enabled,
+                "phase2_provider": m.phase2_provider,
+                "phase2_model": m.phase2_model,
+                "thinking_level": m.thinking_level,
+                "language": m.language,
+                "stt_provider": m.stt_provider,
+                "stt_model": m.stt_model,
+                "hybrid_cleanup_enabled": m.hybrid_cleanup_enabled,
+            })
         })
-    }).collect();
+        .collect();
     serde_json::to_string(&list).unwrap_or_else(|_| "[]".to_string())
 }
 
@@ -3168,7 +3660,18 @@ pub mod jni_bridge {
         if let Ok(p) = env.get_string(&dir_path) {
             let s: String = p.into();
             if !s.trim().is_empty() {
-                config::set_android_app_dir(std::path::PathBuf::from(s));
+                let pb = std::path::PathBuf::from(s);
+                config::set_android_app_dir(pb.clone());
+                if let Ok(db) = db::open() {
+                    ensure_legacy_json_migrated(&pb, &db);
+                }
+                spawn_idle_model_reaper();
+                let cfg = config::load();
+                if local_asr::is_local_provider(&cfg.stt_provider)
+                    && model_manager::is_pack_installed(model_manager::BENGALI_PACK_ID)
+                {
+                    local_asr::prewarm(model_manager::BENGALI_PACK_ID);
+                }
             }
         }
     }
@@ -3344,6 +3847,124 @@ pub mod jni_bridge {
     }
 
     #[no_mangle]
+    pub extern "system" fn Java_com_bulbul_app_BulbulBridge_prewarmLocalModel(
+        mut env: JNIEnv,
+        _class: JClass,
+        pack_id: JString,
+    ) {
+        let id: String = env
+            .get_string(&pack_id)
+            .map(|s| s.into())
+            .unwrap_or_else(|_| model_manager::BENGALI_PACK_ID.to_string());
+        if model_manager::is_pack_installed(&id) {
+            local_asr::prewarm(&id);
+        }
+    }
+
+    #[no_mangle]
+    pub extern "system" fn Java_com_bulbul_app_BulbulBridge_startLiveLocalSession(
+        mut env: JNIEnv,
+        _class: JClass,
+        language: JString,
+        hotwords_json: JString,
+    ) -> jstring {
+        // Cancel any lingering session cleanly before starting a fresh one.
+        if let Ok(mut guard) = live_session_slot().lock() {
+            if let Some(prev) = guard.take() {
+                prev.cancel();
+            }
+        }
+        let cfg = config::load();
+        let raw_lang: String = env
+            .get_string(&language)
+            .map(|s| s.into())
+            .unwrap_or_else(|_| cfg.tinyasr_language.clone());
+        let norm_lang = match local_asr::normalize_tinyasr_lang(&raw_lang) {
+            Ok(l) => l.to_string(),
+            Err(_) => cfg.tinyasr_language.clone(),
+        };
+        let hw_str: String = env
+            .get_string(&hotwords_json)
+            .map(|s| s.into())
+            .unwrap_or_default();
+        let hotwords: Vec<String> = serde_json::from_str(&hw_str).unwrap_or_default();
+
+        let status = match local_asr::LiveSessionHandle::start(
+            &norm_lang,
+            cfg.tinyasr_beam,
+            cfg.tinyasr_low_cpu,
+            hotwords,
+        ) {
+            Ok(handle) => {
+                if let Ok(mut guard) = live_session_slot().lock() {
+                    *guard = Some(handle);
+                }
+                "ok".to_string()
+            }
+            Err(e) => format!("error:{e}"),
+        };
+        let out = env
+            .new_string(&status)
+            .unwrap_or_else(|_| env.new_string("error:jni").unwrap());
+        out.into_raw()
+    }
+
+    #[no_mangle]
+    pub extern "system" fn Java_com_bulbul_app_BulbulBridge_pushLiveAudioChunk(
+        env: JNIEnv,
+        _class: JClass,
+        pcm_bytes: JByteArray,
+        sample_rate: jint,
+    ) -> jstring {
+        let bytes = env.convert_byte_array(&pcm_bytes).unwrap_or_default();
+        let samples: Vec<i16> = bytes
+            .chunks_exact(2)
+            .map(|c| i16::from_le_bytes([c[0], c[1]]))
+            .collect();
+        let preview = if let Ok(guard) = live_session_slot().lock() {
+            if let Some(handle) = guard.as_ref() {
+                handle.push_chunk(samples, sample_rate.max(8000) as u32)
+            } else {
+                String::new()
+            }
+        } else {
+            String::new()
+        };
+        let out = env
+            .new_string(&preview)
+            .unwrap_or_else(|_| env.new_string("").unwrap());
+        out.into_raw()
+    }
+
+    #[no_mangle]
+    pub extern "system" fn Java_com_bulbul_app_BulbulBridge_finishLiveLocalSession(
+        env: JNIEnv,
+        _class: JClass,
+    ) -> jstring {
+        let handle = live_session_slot().lock().ok().and_then(|mut g| g.take());
+        let text = match handle {
+            Some(h) => h.finish().unwrap_or_default(),
+            None => String::new(),
+        };
+        let out = env
+            .new_string(&text)
+            .unwrap_or_else(|_| env.new_string("").unwrap());
+        out.into_raw()
+    }
+
+    #[no_mangle]
+    pub extern "system" fn Java_com_bulbul_app_BulbulBridge_cancelLiveLocalSession(
+        _env: JNIEnv,
+        _class: JClass,
+    ) {
+        if let Ok(mut guard) = live_session_slot().lock() {
+            if let Some(h) = guard.take() {
+                h.cancel();
+            }
+        }
+    }
+
+    #[no_mangle]
     pub extern "system" fn Java_com_bulbul_app_BulbulBridge_syncWebdav(
         env: JNIEnv,
         _class: JClass,
@@ -3390,6 +4011,17 @@ pub fn run() {
     tauri::Builder::default()
         .plugin(tauri_plugin_opener::init())
         .plugin(tauri_plugin_notification::init())
+        .setup(|app| {
+            if let Ok(dir) = app.path().app_data_dir() {
+                config::set_android_app_dir(dir.clone());
+                if let Ok(db) = db::open() {
+                    ensure_legacy_json_migrated(&dir, &db);
+                }
+            }
+            spawn_idle_model_reaper();
+            model_config::spawn_model_config_watcher(app.handle().clone());
+            Ok(())
+        })
         .invoke_handler(tauri::generate_handler![
             // Startup
             get_config,
@@ -3434,6 +4066,10 @@ pub fn run() {
             // Settings
             validate_api_key,
             list_cerebras_models,
+            list_gemini_models,
+            get_model_registry,
+            refresh_model_registry,
+            get_stt_recommendations,
             get_local_models_status,
             download_local_model,
             cancel_local_model_download,

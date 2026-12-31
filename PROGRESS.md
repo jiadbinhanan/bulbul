@@ -493,3 +493,28 @@
   - `PROGRESS.md`
 - **Deviations from the prompt:** Added `skip_sync: Option<bool>` to `restore_webdav_backup` so the Welcome + DP screen appears immediately before the visible latest-10-recordings sync runs, avoiding a double sync. Split the remaining Android work into `Phase 7(k)` (`mobile.rs` parity & split-brain fix) and `Phase 7(l)` (Kotlin `swaralipi-keyboard-design` redesign, bubble upgrade, and live `setComposingText()` streaming).
 - **Ready for next phase?** Yes — ready for `Phase 7(k)` (Android Rust parity & SQLite split-brain elimination in `src-tauri/src/mobile.rs`).
+
+## Phase 7(k) — Android Rust Parity, SQLite Split-Brain Elimination & Live Push Streaming API
+- **Status:** PASS (Android cross-compile unverified in Windows sandbox; verified via static audit + GitHub Actions `android-dev.yml` after push in `Phase 7(l)`)
+- **Commands run:**
+  - `cargo test --manifest-path "D:\Software Projects\Bulbul\src-tauri\Cargo.toml" --offline --lib`
+  - Static PowerShell audits on `src-tauri/src/mobile.rs` (legacy JSON refs, duplicate command names, `config::config_dir`, JNI exports, `db::Db`, `cloud_audio` move safety)
+- **Key output:**
+  - **Root cause fixed (Dashboard vs Keyboard split-brain):** React commands in `src-tauri/src/mobile.rs` previously read/wrote legacy `context_modes.json`, `vocabulary_profiles.json`, `dictionary.json`, and `snippets.json` while Android IME JNI read SQLite `bulbul.db` (`Direct Smart Dictation 2` appeared in the keyboard but not the app).
+  - **Changes applied:**
+    - `src-tauri/src/local_asr.rs`: added safe, worker-thread-backed `LiveSessionHandle` (`start`, `push_chunk`, `finish`, `cancel`) reusing `combine_stable_live_text`, `apply_session_events`, and `normalize_bengali_punctuation` for Android chunk-by-chunk live streaming (`#[cfg_attr(not(mobile), allow(dead_code))]` — zero desktop impact/warnings).
+    - `src-tauri/src/mobile.rs`:
+      - Added one-time idempotent `ensure_legacy_json_migrated()` migrating legacy `context_modes.json`, `vocabulary_profiles.json`, `dictionary.json`, and `snippets.json` into SQLite `bulbul.db` (renaming migrated files to `.migrated.bak`).
+      - Switched all Context Mode, Vocabulary Profile, Dictionary, Snippet, and `delete_dictation` / `get_insights_usage` commands to SQLite `bulbul.db` exclusively; aligned `save_context_mode` with desktop's Mode-Centric signature; made `set_active_context_mode` persist `active_context_mode_id` in `config.json` and emit `context-modes-changed` + `config-changed`.
+      - Wired `mod model_registry;`, `list_gemini_models`, `get_model_registry`, `refresh_model_registry`, `get_stt_recommendations`, `model_config::spawn_model_config_watcher()`, `local_asr::prewarm()`, and `spawn_idle_model_reaper()` (`tinyasr_idle_unload_secs`).
+      - Replaced inline `run_transform_on_text` chat call with `groq::execute_transform`, added `qwen/qwen3.8-27b` + `model_config::cached_cleanup_chain()` to `CHAT_FALLBACK`, and removed all stale `gemini-2.5-flash` / `llama-3.3-70b-versatile` defaults.
+      - Upgraded `rerun_transcription` (`language`, Groq `transcribe_with_model`, WAV TinyASR support, `"coding"` detection) and `rerun_post_process` (Cerebras + `model_registry::migrate_legacy_model`).
+      - Fixed `process_android_audio`: Groq-only `"auto"` routing, accurate `provider_name` logging, Mode-centric Phase 1 config resolution, post-STT SQLite `RegexCache` dictionary + snippet replacement with hit counting, `P2: OFF` honored on selection voice-edit, Cerebras Phase 2 support, `pre_transcribed_text` shortcut (zero double-transcription), real `error` messages in `ProcessAudioResult`, and async archival Ogg Opus encoding + DB update + WebDAV sync off the critical text-insertion path.
+      - Updated `get_context_modes_json()` with Phase 1 fields and added JNI exports `prewarmLocalModel`, `startLiveLocalSession`, `pushLiveAudioChunk`, `finishLiveLocalSession`, and `cancelLiveLocalSession`.
+  - **Verification:** **42/42** Windows desktop Rust unit tests passed (`2.86s`, 0 new warnings); static audit confirmed 0 remaining stale `gemini-2.5` / `llama-3.3` / `config::app_dir` / `parking_lot` references in `mobile.rs`.
+- **Files created or changed:**
+  - `src-tauri/src/local_asr.rs`
+  - `src-tauri/src/mobile.rs`
+  - `PROGRESS.md`
+- **Deviations from the prompt:** Android Rust/Gradle cross-compilation is unavailable in this Windows sandbox (`rustup` target `aarch64-linux-android` and Android SDK not present); verification will run via GitHub Actions `android-dev.yml` after `Phase 7(l)` completes and pushes.
+- **Ready for next phase?** Yes — ready for `Phase 7(l)` (Android Kotlin redesign inspired by `swaralipi-keyboard-design`, floating accessibility bubble upgrade, and live `InputConnection.setComposingText()` streaming).
