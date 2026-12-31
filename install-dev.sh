@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
-# Bulbul dev installer (macOS + Linux)
-# Usage:  curl -fsSL https://bulbultypes.xyz/install-dev.sh | sh
+# Swaralipi dev installer (macOS + Linux)
+# Usage:  curl -fsSL https://raw.githubusercontent.com/jiadbinhanan/swaralipi/main/install-dev.sh | sh
 #
 # Detects the OS, pulls the latest rolling dev build for that platform
 # from the v1.1-port branch, verifies its minisign signature against
@@ -59,10 +59,10 @@ if ! command -v minisign >/dev/null 2>&1; then
 fi
 
 if [ "$OS" = 'macos' ]; then
-  MANIFEST_URL='https://github.com/codedpool/bulbul/releases/download/macos-dev/latest.json'
+  MANIFEST_URL='https://github.com/jiadbinhanan/swaralipi/releases/download/macos-dev/latest.json'
   PLATFORM_KEY="darwin-${ARCH}"
 else
-  MANIFEST_URL='https://github.com/codedpool/bulbul/releases/download/linux-dev/latest.json'
+  MANIFEST_URL='https://github.com/jiadbinhanan/swaralipi/releases/download/linux-dev/latest.json'
   PLATFORM_KEY="linux-${ARCH}"
   if ! command -v python3 >/dev/null 2>&1; then
     echo 'install-dev.sh: python3 is required on Linux to parse the release manifest.' >&2
@@ -71,12 +71,12 @@ else
 fi
 
 echo
-echo "  Bulbul dev installer ($OS-$ARCH)"
+echo "  Swaralipi dev installer ($OS-$ARCH)"
 echo '  --------------------'
 echo
 
 # --- Workspace -------------------------------------------------------------
-TMPDIR="$(mktemp -d -t bulbul-dev.XXXXXX)"
+TMPDIR="$(mktemp -d -t swaralipi-dev.XXXXXX)"
 trap 'rm -rf "$TMPDIR"' EXIT
 
 # --- Fetch manifest --------------------------------------------------------
@@ -100,14 +100,14 @@ if [ -z "$URL" ] || [ -z "$SIG_B64" ]; then
   echo "  ! No build found for platform $PLATFORM_KEY in the release manifest." >&2
   exit 1
 fi
-echo "    Bulbul $VERSION ($PLATFORM_KEY)"
+echo "    Swaralipi $VERSION ($PLATFORM_KEY)"
 
 # --- Download bundle + signature ------------------------------------------
 echo '  > Downloading bundle...'
 if [ "$OS" = 'macos' ]; then
-  BUNDLE="$TMPDIR/Bulbul.app.tar.gz"
+  BUNDLE="$TMPDIR/Swaralipi.app.tar.gz"
 else
-  BUNDLE="$TMPDIR/Bulbul.AppImage"
+  BUNDLE="$TMPDIR/Swaralipi.AppImage"
 fi
 SIG="$BUNDLE.sig"
 
@@ -150,45 +150,45 @@ if [ "$OS" = 'macos' ]; then
     exit 1
   fi
 
-  if [ -d '/Applications/Bulbul.app' ]; then
-    rm -rf '/Applications/Bulbul.app' 2>/dev/null || sudo rm -rf '/Applications/Bulbul.app'
+  if [ -d '/Applications/Swaralipi.app' ]; then
+    rm -rf '/Applications/Swaralipi.app' 2>/dev/null || sudo rm -rf '/Applications/Swaralipi.app'
   fi
   mv "$APP" '/Applications/' 2>/dev/null || sudo mv "$APP" '/Applications/'
 
   # Strip quarantine so Gatekeeper doesn't intercept on first launch.
-  xattr -dr com.apple.quarantine '/Applications/Bulbul.app' || true
+  xattr -dr com.apple.quarantine '/Applications/Swaralipi.app' || true
 
-  INSTALL_PATH='/Applications/Bulbul.app'
+  INSTALL_PATH='/Applications/Swaralipi.app'
   echo
-  echo "  Bulbul $VERSION installed to /Applications/Bulbul.app"
-  echo '  Opening Bulbul...'
+  echo "  Swaralipi $VERSION installed to /Applications/Swaralipi.app"
+  echo '  Opening Swaralipi...'
   open -a "$INSTALL_PATH"
 else
   echo '  > Installing to ~/.local/bin...'
   INSTALL_DIR="$HOME/.local/bin"
   mkdir -p "$INSTALL_DIR"
-  INSTALL_PATH="$INSTALL_DIR/Bulbul.AppImage"
+  INSTALL_PATH="$INSTALL_DIR/Swaralipi.AppImage"
   mv "$BUNDLE" "$INSTALL_PATH"
   chmod +x "$INSTALL_PATH"
 
-  # Write a .desktop launcher so Bulbul shows up in the user's app
+  # Write a .desktop launcher so Swaralipi shows up in the user's app
   # menu. Keeps the dev install discoverable without polluting system
   # paths.
   DESKTOP_DIR="$HOME/.local/share/applications"
   mkdir -p "$DESKTOP_DIR"
-  cat > "$DESKTOP_DIR/bulbul-dev.desktop" <<EOF
+  cat > "$DESKTOP_DIR/swaralipi-dev.desktop" <<EOF
 [Desktop Entry]
 Type=Application
-Name=Bulbul (dev)
+Name=Swaralipi (dev)
 Exec=$INSTALL_PATH
-Icon=bulbul
+Icon=swaralipi
 Categories=Utility;
 Terminal=false
 EOF
 
   echo
-  echo "  Bulbul $VERSION installed to $INSTALL_PATH"
-  echo '  Launcher entry: ~/.local/share/applications/bulbul-dev.desktop'
+  echo "  Swaralipi $VERSION installed to $INSTALL_PATH"
+  echo '  Launcher entry: ~/.local/share/applications/swaralipi-dev.desktop'
   echo '  Launching...'
   # nohup + & so the AppImage detaches from this shell session.
   nohup "$INSTALL_PATH" >/dev/null 2>&1 &

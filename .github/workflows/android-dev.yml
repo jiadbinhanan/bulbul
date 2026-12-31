@@ -81,7 +81,7 @@ jobs:
             echo "::warning::ANDROID_KEYSTORE_BASE64 is not set — APK will use an ephemeral runner debug key! Android blocks in-place upgrades when signatures differ. Add ANDROID_KEYSTORE_BASE64/PASSWORD/ALIAS/KEY_PASSWORD secrets once so every CI APK upgrades seamlessly without uninstalling."
             exit 0
           fi
-          KS="$RUNNER_TEMP/bulbul-release.jks"
+          KS="$RUNNER_TEMP/swaralipi-release.jks"
           echo "$ANDROID_KEYSTORE_BASE64" | base64 -d > "$KS"
           {
             echo "storeFile=$KS"
@@ -113,7 +113,7 @@ jobs:
         run: |
           APK=$(find src-tauri/gen/android/app/build/outputs/apk -name '*.apk' -path '*release*' | head -n1)
           if [ -z "$APK" ]; then echo "No APK produced"; exit 1; fi
-          OUT="bulbul-${{ steps.ver.outputs.version }}-arm64-dev.apk"
+          OUT="swaralipi-${{ steps.ver.outputs.version }}-arm64-dev.apk"
           cp "$APK" "$OUT"
           echo "path=$OUT" >> "$GITHUB_OUTPUT"
           ls -la "$OUT"
@@ -129,7 +129,7 @@ jobs:
         run: |
           gh release create android-dev \
             "${{ steps.apk.outputs.path }}" \
-            --title 'Bulbul Android dev build (${{ steps.ver.outputs.version }}-dev.${{ github.run_number }})' \
+            --title 'Swaralipi Android dev build (${{ steps.ver.outputs.version }}-dev.${{ github.run_number }})' \
             --prerelease \
             --notes 'Rolling Android dev build from `main` (versionCode `${{ steps.ver.outputs.code }}`).
 

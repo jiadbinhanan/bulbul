@@ -88,7 +88,7 @@ impl CleanupMode {
 }
 
 /// User-defined mapping from a foreground executable to a Style category.
-/// Overrides Bulbul's built-in `style_category_for_app` defaults, so a user
+/// Overrides Swaralipi's built-in `style_category_for_app` defaults, so a user
 /// can route e.g. "Cursor.exe" to "work" instead of "other".
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
 pub struct AppOverride {
@@ -188,7 +188,7 @@ pub struct Config {
 
     /// When true, the system-tray icon is hidden. The app keeps running
     /// in the background and the hotkey still works; the dashboard is
-    /// reached by re-launching Bulbul (single-instance focuses the
+    /// reached by re-launching Swaralipi (single-instance focuses the
     /// existing window). An in-dashboard Quit button appears in this
     /// mode so the user isn't stranded without a way to exit.
     #[serde(default = "default_hide_tray")]
@@ -576,7 +576,8 @@ pub fn mapped_app_name(exe: &str) -> Option<String> {
         "linear" => "Linear",
         "figma" => "Figma",
         "spotify" => "Spotify",
-        "bulbul" => "Bulbul",
+        "swaralipi" => "Swaralipi",
+        "bulbul" => "Swaralipi",
 
         // --- macOS bundle IDs ---
         // Apple
@@ -625,7 +626,8 @@ pub fn mapped_app_name(exe: &str) -> Option<String> {
         "com.figma.desktop" => "Figma",
         "com.linear-app.linear" => "Linear",
         "com.spotify.client" => "Spotify",
-        "com.bulbul.app" => "Bulbul",
+        "com.swaralipi.app" => "Swaralipi",
+        "com.bulbul.app" => "Swaralipi",
 
         _ => return None,
     };
@@ -805,6 +807,52 @@ pub fn set_android_app_dir(path: PathBuf) {
     let _ = ANDROID_APP_DIR.set(path);
 }
 
+#[cfg(not(target_os = "android"))]
+fn copy_dir_missing(src: &std::path::Path, dst: &std::path::Path) {
+    let Ok(entries) = fs::read_dir(src) else { return };
+    let _ = fs::create_dir_all(dst);
+    for entry in entries.flatten() {
+        let src_path = entry.path();
+        let dst_path = dst.join(entry.file_name());
+        if src_path.is_dir() {
+            copy_dir_missing(&src_path, &dst_path);
+        } else if !dst_path.exists() {
+            let _ = fs::copy(&src_path, &dst_path);
+        }
+    }
+}
+
+#[cfg(not(target_os = "android"))]
+fn migrate_legacy_desktop_dir(old_dir: &std::path::Path, new_dir: &std::path::Path) {
+    if !old_dir.exists() || new_dir.join("config.json").exists() || new_dir.join("swaralipi.db").exists() {
+        return;
+    }
+    tracing::info!("Migrating existing desktop data from {:?} to {:?}", old_dir, new_dir);
+    if fs::create_dir_all(new_dir).is_err() {
+        return;
+    }
+    for name in ["config.json", "telemetry_id", "model_chain.json", "model_registry.json"] {
+        let s = old_dir.join(name);
+        let d = new_dir.join(name);
+        if s.exists() && !d.exists() {
+            let _ = fs::copy(&s, &d);
+        }
+    }
+    for suffix in ["", "-wal", "-shm"] {
+        let s = old_dir.join(format!("bulbul.db{suffix}"));
+        let d = new_dir.join(format!("swaralipi.db{suffix}"));
+        if s.exists() && !d.exists() {
+            let _ = fs::copy(&s, &d);
+        }
+    }
+    for sub in ["recordings", "models"] {
+        let s = old_dir.join(sub);
+        if s.is_dir() {
+            copy_dir_missing(&s, &new_dir.join(sub));
+        }
+    }
+}
+
 pub fn config_dir() -> Result<PathBuf> {
     #[cfg(target_os = "android")]
     {
@@ -813,10 +861,8 @@ pub fn config_dir() -> Result<PathBuf> {
             return Ok(dir.clone());
         }
         for candidate in &[
-            "/data/user/0/com.bulbul.app/files",
-            "/data/data/com.bulbul.app/files",
-            "/data/user/0/xyz.bulbultypes.app/files",
-            "/data/data/xyz.bulbultypes.app/files",
+            "/data/user/0/com.swaralipi.app/files",
+            "/data/data/com.swaralipi.app/files",
         ] {
             let p = PathBuf::from(candidate);
             if p.exists() {
@@ -824,7 +870,7 @@ pub fn config_dir() -> Result<PathBuf> {
                 return Ok(p);
             }
         }
-        let fallback = PathBuf::from("/data/data/com.bulbul.app/files");
+        let fallback = PathBuf::from("/data/data/com.swaralipi.app/files");
         let _ = fs::create_dir_all(&fallback);
         let _ = ANDROID_APP_DIR.set(fallback.clone());
         Ok(fallback)
@@ -833,7 +879,9 @@ pub fn config_dir() -> Result<PathBuf> {
     #[cfg(not(target_os = "android"))]
     {
         let base = dirs::config_dir().context("could not resolve %APPDATA%")?;
-        let dir = base.join("Bulbul");
+        let dir = base.join("Swaralipi");
+        let old_dir = base.join("Bulbul");
+        migrate_legacy_desktop_dir(&old_dir, &dir);
         fs::create_dir_all(&dir).with_context(|| format!("creating {:?}", dir))?;
         Ok(dir)
     }
@@ -858,14 +906,10 @@ pub fn load() -> Config {
     #[cfg(target_os = "android")]
     {
         for candidate in &[
-            "/data/user/0/com.bulbul.app/files/config.json",
-            "/data/user/0/com.bulbul.app/config.json",
-            "/data/data/com.bulbul.app/files/config.json",
-            "/data/data/com.bulbul.app/config.json",
-            "/data/user/0/xyz.bulbultypes.app/files/config.json",
-            "/data/user/0/xyz.bulbultypes.app/config.json",
-            "/data/data/xyz.bulbultypes.app/files/config.json",
-            "/data/data/xyz.bulbultypes.app/config.json",
+            "/data/user/0/com.swaralipi.app/files/config.json",
+            "/data/user/0/com.swaralipi.app/config.json",
+            "/data/data/com.swaralipi.app/files/config.json",
+            "/data/data/com.swaralipi.app/config.json",
         ] {
             let p = PathBuf::from(candidate);
             if !candidate_paths.contains(&p) {
@@ -903,7 +947,7 @@ fn is_supported_chat_model(model: &str) -> bool {
 /// One-shot fixups for configs written by earlier builds. Runs on every
 /// load; each rule must be a no-op once applied. pub(crate) so mobile.rs's
 /// `read_config` can apply the same in-memory chat_model self-heal desktop
-/// gets here and the Kotlin bubble gets via BulbulConfig.chatModel() — the
+/// gets here and the Kotlin bubble gets via SwaralipiConfig.chatModel() — the
 /// dashboard's Insights/Transforms Groq calls were the one path missing it.
 pub(crate) fn migrate(cfg: Config) -> Config {
     #[allow(unused_mut)]
@@ -963,9 +1007,11 @@ mod tests {
         assert_eq!(mapped_app_name("com.apple.Safari").as_deref(), Some("Safari"));
         // Linux WM_CLASS
         assert_eq!(mapped_app_name("firefox").as_deref(), Some("Firefox"));
-        // Bulbul itself, on both desktop shapes
-        assert_eq!(mapped_app_name("bulbul").as_deref(), Some("Bulbul"));
-        assert_eq!(mapped_app_name("com.bulbul.app").as_deref(), Some("Bulbul"));
+        // Swaralipi itself, on both desktop shapes (plus legacy id fallback)
+        assert_eq!(mapped_app_name("swaralipi").as_deref(), Some("Swaralipi"));
+        assert_eq!(mapped_app_name("com.swaralipi.app").as_deref(), Some("Swaralipi"));
+        assert_eq!(mapped_app_name("bulbul").as_deref(), Some("Swaralipi"));
+        assert_eq!(mapped_app_name("com.bulbul.app").as_deref(), Some("Swaralipi"));
     }
 
     #[test]

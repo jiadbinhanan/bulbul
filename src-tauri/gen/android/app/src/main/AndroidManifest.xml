@@ -39,7 +39,7 @@
     <application
         android:icon="@mipmap/ic_launcher"
         android:label="@string/app_name"
-        android:theme="@style/Theme.bulbul"
+        android:theme="@style/Theme.swaralipi"
         android:appCategory="productivity"
         android:usesCleartextTraffic="${usesCleartextTraffic}">
         <activity
@@ -60,13 +60,13 @@
         <!-- First-launch permission walker. MainActivity launches it
              on top of the webview if any of the three required grants
              (RECORD_AUDIO, overlay, accessibility) are missing.
-             Not exported — only Bulbul launches it. -->
+             Not exported — only Swaralipi launches it. -->
         <activity
             android:name=".SetupActivity"
             android:exported="false"
             android:label="@string/app_name" />
 
-        <!-- Text-selection transform entry. Registers "Bulbul" in the
+        <!-- Text-selection transform entry. Registers "Swaralipi" in the
              system Copy/Paste floating toolbar via ACTION_PROCESS_TEXT.
              Opens as a translucent bottom sheet over the current app
              (never a full page), runs the chosen transform through Groq,
@@ -77,7 +77,7 @@
             android:name=".TransformActivity"
             android:exported="true"
             android:label="@string/app_name"
-            android:theme="@style/Theme.bulbul.Transparent"
+            android:theme="@style/Theme.swaralipi.Transparent"
             android:excludeFromRecents="true"
             android:noHistory="true"
             android:configChanges="orientation|keyboardHidden|screenSize|uiMode"
@@ -89,13 +89,13 @@
             </intent-filter>
         </activity>
 
-        <!-- Bulbul accessibility service. Off until the user enables it
-             in Settings → Accessibility → Bulbul (the onboarding step
+        <!-- Swaralipi accessibility service. Off until the user enables it
+             in Settings → Accessibility → Swaralipi (the onboarding step
              surfaces that screen via Intent). The system holds the
              BIND_ACCESSIBILITY_SERVICE permission and only it can bind
              to this service — apps cannot start it themselves. -->
         <service
-            android:name=".BulbulAccessibilityService"
+            android:name=".SwaralipiAccessibilityService"
             android:exported="true"
             android:label="@string/app_name"
             android:permission="android.permission.BIND_ACCESSIBILITY_SERVICE">
@@ -112,16 +112,16 @@
              from Android 14 onward for any fg service that records
              audio; declaring it here makes the audio path (Phase 6)
              work the moment RECORD_AUDIO is granted. Not exported —
-             only Bulbul's own components start it. -->
+             only Swaralipi's own components start it. -->
         <service
-            android:name=".BulbulForegroundService"
+            android:name=".SwaralipiForegroundService"
             android:exported="false"
             android:foregroundServiceType="microphone" />
 
-        <!-- Bulbul System Input Method (AI Voice Keyboard). Primary dictation
+        <!-- Swaralipi System Input Method (AI Voice Keyboard). Primary dictation
              interface for Android. System calls BIND_INPUT_METHOD when selected. -->
         <service
-            android:name=".BulbulInputMethodService"
+            android:name=".SwaralipiInputMethodService"
             android:exported="true"
             android:label="@string/ime_name"
             android:foregroundServiceType="microphone"

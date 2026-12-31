@@ -1,5 +1,5 @@
 #!/bin/sh
-# RPM counterpart of deb/postrm.sh. Remove the uinput udev rule Bulbul
+# RPM counterpart of deb/postrm.sh. Remove the uinput udev rule Swaralipi
 # installed.
 #
 # RPM %postun runs on BOTH upgrade and final erase, with $1 = the number
@@ -14,7 +14,7 @@ if [ "${1:-0}" != "0" ]; then
     exit 0
 fi
 
-RULE=/etc/udev/rules.d/70-bulbul-uinput.rules
+RULE=/etc/udev/rules.d/70-swaralipi-uinput.rules
 if [ -f "$RULE" ]; then
     rm -f "$RULE"
     udevadm control --reload-rules 2>/dev/null || true

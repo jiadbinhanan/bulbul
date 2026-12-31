@@ -4,5 +4,5 @@
 
 
 fn main() {
-    bulbul_lib::run()
+    swaralipi_lib::run()
 }

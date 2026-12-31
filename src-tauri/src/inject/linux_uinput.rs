@@ -14,7 +14,7 @@
 //! The only cost is access to `/dev/uinput`, which is root:root 0660 by
 //! default. The .deb grants it by adding the user to the standard
 //! `input` group and installing a udev rule that gives that group the
-//! device — so after one log out/in Bulbul can open uinput with no
+//! device — so after one log out/in Swaralipi can open uinput with no
 //! broad capability and no setuid/setgid binary. See `deb/postinst.sh`.
 //!
 //! We keep one virtual device alive for the process lifetime (a uinput
@@ -80,7 +80,7 @@ pub fn init() -> Result<()> {
 
     let device = VirtualDevice::builder()
         .context("opening /dev/uinput (no access yet?)")?
-        .name("Bulbul Virtual Keyboard")
+        .name("Swaralipi Virtual Keyboard")
         .with_keys(&keys)
         .context("declaring virtual keyboard keys")?
         .build()

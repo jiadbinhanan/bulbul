@@ -7,7 +7,7 @@ import { IS_WINDOWS } from "./platform.js";
 
 // Only modifier-only chords (Ctrl+Win, Alt+Win) are affected by the WebView2
 // focus bug this works around — key-based hotkeys (e.g. Ctrl+Shift+Space) still
-// fire through the OS global shortcut even inside Bulbul's own windows, so we
+// fire through the OS global shortcut even inside Swaralipi's own windows, so we
 // must NOT in-page-trigger those or we'd double-fire.
 const MODS = ["Ctrl", "Shift", "Alt", "Win"];
 
@@ -32,15 +32,15 @@ function modifierOnlyParts(hotkey) {
 }
 
 /**
- * In-page hotkey fallback for Bulbul's own WebView windows (setup wizard,
+ * In-page hotkey fallback for Swaralipi's own WebView windows (setup wizard,
  * scratchpad).
  *
  * A recent WebView2 update stopped delivering modifier-only chords to our
- * global keyboard hook while Bulbul's own window is focused, so pressing the
+ * global keyboard hook while Swaralipi's own window is focused, so pressing the
  * hotkey inside those windows never started dictation. The keys DO still reach
  * the page, so we detect the completed chord here and drive the real pipeline
  * via the `inpage_hotkey` command: press starts recording (listening tray),
- * release transcribes and routes the text back into the focused Bulbul window.
+ * release transcribes and routes the text back into the focused Swaralipi window.
  *
  * Pass a `hotkeyOverride` (the wizard passes the chord being tested); omit it
  * and the hook reads the saved `config.hotkey`.

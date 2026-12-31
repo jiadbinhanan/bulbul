@@ -12,15 +12,15 @@
 // path once already. So we find where config.json actually lives rather
 // than assuming, and cache it.
 
-package com.bulbul.app
+package com.swaralipi.app
 
 import android.content.Context
 import android.util.Log
 import org.json.JSONObject
 import java.io.File
 
-object BulbulConfig {
-    private const val TAG = "BulbulConfig"
+object SwaralipiConfig {
+    private const val TAG = "SwaralipiConfig"
     private const val CONFIG_FILE = "config.json"
     private const val DICTIONARY_FILE = "dictionary.json"
     private const val SNIPPETS_FILE = "snippets.json"
@@ -34,9 +34,9 @@ object BulbulConfig {
     // Remote cleanup-model chain (see fetchAndCacheModelChain below) — a
     // separate SharedPreferences bucket, not config.json, since this is a
     // resilience cache the app maintains for itself, not a user setting.
-    private const val MODEL_CONFIG_PREFS = "bulbul_model_config"
+    private const val MODEL_CONFIG_PREFS = "swaralipi_model_config"
     private const val MODEL_CONFIG_CHAIN = "cleanup_chain"
-    private const val MODELS_URL = "https://bulbultypes.xyz/models.json"
+    private const val MODELS_URL = ""
     private const val GROQ_MODELS_URL = "https://api.groq.com/openai/v1/models"
 
     private var cachedDir: File? = null
@@ -145,7 +145,7 @@ object BulbulConfig {
 
     /// Whether the React wizard has finished the CURRENT onboarding pass
     /// (false again during a deliberate "Re-run setup wizard" replay).
-    /// Gates the floating bubble in BulbulAccessibilityService — without
+    /// Gates the floating bubble in SwaralipiAccessibilityService — without
     /// this, the bubble was appearing over the wizard's own text fields
     /// (e.g. the name screen) before a Groq key even existed, where
     /// tapping it could only fail, and its own overlay window could sit
@@ -269,12 +269,12 @@ object BulbulConfig {
         }
     }
 
-    /// Fetches bulbultypes.xyz/models.json and caches its cleanup_chain
+    /// Fetches optional remote models.json and caches its cleanup_chain
     /// locally, so a future Groq model rotation (like qwen3.6-27b's
     /// 2026-09-14 retirement) can be fixed by editing that JSON file and
     /// redeploying the site — no app release, no store review. Blocking
     /// network call; run off the main thread (see
-    /// BulbulForegroundService.spawnModelConfigRefresh). Failures are
+    /// SwaralipiForegroundService.spawnModelConfigRefresh). Failures are
     /// logged and swallowed — the cache simply keeps whatever it last had.
     ///
     /// Before caching, the fetched chain is cross-checked against Groq's own
@@ -284,6 +284,7 @@ object BulbulConfig {
     /// coming up missing all fall back to caching the chain exactly as
     /// fetched. Mirrors desktop's model_config::verify_against_groq.
     fun fetchAndCacheModelChain(context: Context) {
+        if (MODELS_URL.isBlank()) return
         try {
             val conn = java.net.URL(MODELS_URL).openConnection() as java.net.HttpURLConnection
             conn.connectTimeout = 15_000

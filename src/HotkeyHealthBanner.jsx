@@ -55,7 +55,7 @@ export default function HotkeyHealthBanner({ config, updateConfig }) {
       <span className="hhb-icon" aria-hidden="true">⚠️</span>
       <div className="hhb-text">
         <strong>Your dictation hotkey ({current}) is not active.</strong>{" "}
-        {down.detail} You can switch to a key-based shortcut, or restart Bulbul.
+        {down.detail} You can switch to a key-based shortcut, or restart Swaralipi.
       </div>
       {!alreadyFallback && (
         <button className="hhb-action" onClick={useFallback}>

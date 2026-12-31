@@ -6,11 +6,11 @@
 // This is the Android-native answer to "let me transform selected text
 // without leaving the app I'm in." When the user selects text in ANY
 // app, the system floating toolbar (Copy / Cut / Paste / …) shows a
-// "Bulbul" entry — that's this activity's PROCESS_TEXT intent-filter
+// "Swaralipi" entry — that's this activity's PROCESS_TEXT intent-filter
 // (see AndroidManifest.xml). Tapping it hands us the selected text.
 //
 // Crucially this is NOT a full-screen page: the activity uses a
-// translucent theme (Theme.bulbul.Transparent) so the app underneath
+// translucent theme (Theme.swaralipi.Transparent) so the app underneath
 // stays visible, and we draw a bottom sheet over it — the same shape as
 // the system share sheet. The user picks a transform, we run it through
 // Groq, and hand the result back via setResult(EXTRA_PROCESS_TEXT). The
@@ -23,7 +23,7 @@
 // the flow self-contained and avoids force-adding layout files to the
 // gen tree.
 
-package com.bulbul.app
+package com.swaralipi.app
 
 import android.animation.ObjectAnimator
 import android.app.Activity
@@ -127,7 +127,7 @@ class TransformActivity : Activity() {
 
         // Title.
         sheet.addView(TextView(this).apply {
-            text = "Transform with Bulbul"
+            text = "Transform with Swaralipi"
             textSize = 16f
             setTypeface(typeface, Typeface.BOLD)
             setTextColor(c(0xFF0F172A.toInt(), 0xFFF1F5F9.toInt()))
@@ -210,16 +210,16 @@ class TransformActivity : Activity() {
         busy = true
         showLoading(t)
         val input = selectedText.toString()
-        thread(name = "BulbulTransform", isDaemon = true) {
-            val apiKey = BulbulConfig.apiKey(this)
+        thread(name = "SwaralipiTransform", isDaemon = true) {
+            val apiKey = SwaralipiConfig.apiKey(this)
             if (apiKey.isBlank()) {
                 runOnUiThread {
-                    toast("Add your Groq API key in Bulbul settings")
+                    toast("Add your Groq API key in Swaralipi settings")
                     finish()
                 }
                 return@thread
             }
-            val out = GroqClient.chatWithFallback(this, apiKey, t.prompt, input, BulbulConfig.chatModel(this))
+            val out = GroqClient.chatWithFallback(this, apiKey, t.prompt, input, SwaralipiConfig.chatModel(this))
             runOnUiThread {
                 if (out.isNullOrBlank()) {
                     toast("Transform failed — check your connection")
@@ -237,7 +237,7 @@ class TransformActivity : Activity() {
             // replacement — hand the result back on the clipboard instead so
             // it isn't lost.
             val cm = getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
-            cm.setPrimaryClip(ClipData.newPlainText("Bulbul", text))
+            cm.setPrimaryClip(ClipData.newPlainText("Swaralipi", text))
             toast("Transformed text copied")
             setResult(RESULT_CANCELED)
         } else {

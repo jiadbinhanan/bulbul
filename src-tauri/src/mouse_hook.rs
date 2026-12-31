@@ -48,7 +48,7 @@ pub fn install(tx: Sender<HotkeyEvent>) {
         return;
     }
     thread::Builder::new()
-        .name("bulbul-mouse-hook".into())
+        .name("swaralipi-mouse-hook".into())
         .spawn(|| unsafe { hook_thread_main() })
         .expect("spawn mouse hook thread");
 }

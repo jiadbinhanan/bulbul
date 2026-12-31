@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-only
 // Copyright (c) 2026 Romanch Roshan Singh
 
-package com.bulbul.app
+package com.swaralipi.app
 
 import android.Manifest
 import android.content.Intent
@@ -64,7 +64,7 @@ class MainActivity : TauriActivity() {
     enableEdgeToEdge()
     super.onCreate(savedInstanceState)
     instance = this
-    BulbulBridge.ensureInitialized(this)
+    SwaralipiBridge.ensureInitialized(this)
 
     // Smooth runtime request for mic if not yet granted
     if (ContextCompat.checkSelfPermission(this, Manifest.permission.RECORD_AUDIO) !=
@@ -96,40 +96,51 @@ class MainActivity : TauriActivity() {
   override fun onWebViewCreate(webView: WebView) {
     super.onWebViewCreate(webView)
     this.webView = webView
-    ViewCompat.setOnApplyWindowInsetsListener(webView) { v, insets ->
-      applyNavInset(v, insets)
+    val contentRoot = findViewById<View>(android.R.id.content)
+    ViewCompat.setOnApplyWindowInsetsListener(contentRoot) { v, insets ->
+      applyWindowInsets(v, insets)
       insets
     }
-    // This first request usually lands before the window has actually
-    // settled (the webview is inserted into the hierarchy mid-setup) and
-    // reports 0 for every inset — nothing then triggers a further one on
-    // its own, since a fresh dispatch normally needs a real change (focus,
-    // rotation, IME) to fire again. onWindowFocusChanged below forces the
-    // real read once the window has genuinely settled.
+    ViewCompat.setOnApplyWindowInsetsListener(webView) { v, insets ->
+      applyWindowInsets(v, insets)
+      insets
+    }
+    ViewCompat.requestApplyInsets(contentRoot)
     ViewCompat.requestApplyInsets(webView)
   }
 
   override fun onWindowFocusChanged(hasFocus: Boolean) {
     super.onWindowFocusChanged(hasFocus)
     if (!hasFocus) return
-    // Querying the webview's own dispatched insets never produced a real
-    // (non-zero) value — something in Wry's view hierarchy between the
-    // decor view and the webview consumes them first. window.decorView is
-    // the true root the system delivers insets to before any app view gets
-    // a chance to touch them, so read from there directly instead of
-    // relying on a dispatch reaching the webview.
-    ViewCompat.getRootWindowInsets(window.decorView)?.let { applyNavInset(window.decorView, it) }
+    ViewCompat.getRootWindowInsets(window.decorView)?.let { applyWindowInsets(window.decorView, it) }
   }
 
-  private fun applyNavInset(view: View, insets: WindowInsetsCompat) {
-    val bottomPx = insets.getInsets(WindowInsetsCompat.Type.navigationBars()).bottom
-    // WebView content renders in CSS px, which line up with dp (not raw
-    // device pixels) once a standard "width=device-width" viewport is set
-    // (see index.html) — same conversion applyBarAppearance's sibling code
-    // already relies on elsewhere in this file.
-    val bottomDp = bottomPx / view.resources.displayMetrics.density
-    val js = "document.documentElement.style.setProperty('--android-nav-inset', '${bottomDp}px')"
-    Log.d("BulbulNavInset", "navigationBars bottom=${bottomPx}px -> ${bottomDp}dp")
+  private fun applyWindowInsets(view: View, insets: WindowInsetsCompat) {
+    val navBottomPx = insets.getInsets(WindowInsetsCompat.Type.navigationBars()).bottom
+    val imeBottomPx = insets.getInsets(WindowInsetsCompat.Type.ime()).bottom
+    val imeVisible = imeBottomPx > 0
+    // Under edge-to-edge (Android 15+/targetSdk 36), adjustResize alone does not
+    // shrink the WebView when the soft keyboard opens. Pad the root content view
+    // by the IME height so focused API-key & WebDAV inputs always lift above the
+    // keyboard across both Onboarding and Settings screens.
+    val contentRoot = findViewById<View>(android.R.id.content)
+    if (contentRoot != null && contentRoot.paddingBottom != imeBottomPx) {
+      contentRoot.setPadding(
+        contentRoot.paddingLeft,
+        contentRoot.paddingTop,
+        contentRoot.paddingRight,
+        imeBottomPx,
+      )
+    }
+    val density = view.resources.displayMetrics.density
+    val effectiveNavDp = if (imeVisible) 0f else navBottomPx / density
+    val imeDp = imeBottomPx / density
+    val js = """
+      document.documentElement.style.setProperty('--android-nav-inset', '${effectiveNavDp}px');
+      document.documentElement.style.setProperty('--android-ime-inset', '${imeDp}px');
+      document.documentElement.classList.toggle('ime-open', $imeVisible);
+    """.trimIndent()
+    Log.d("SwaralipiNavInset", "nav=${navBottomPx}px ime=${imeBottomPx}px imeVisible=$imeVisible")
     webView?.evaluateJavascript(js, null)
   }
 
@@ -149,7 +160,7 @@ class MainActivity : TauriActivity() {
 
   /// Resolves the app's effective theme to dark/light. "system" defers to
   /// the current OS night-mode; explicit prefs win.
-  private fun isAppDark(): Boolean = when (BulbulConfig.theme(this)) {
+  private fun isAppDark(): Boolean = when (SwaralipiConfig.theme(this)) {
     "dark" -> true
     "light" -> false
     else -> (resources.configuration.uiMode and Configuration.UI_MODE_NIGHT_MASK) ==
@@ -169,7 +180,7 @@ class MainActivity : TauriActivity() {
   /// no wait for the next resume. Watches the directory rather than the
   /// file so it still fires if config.json is created after us.
   private fun startConfigWatch() {
-    val dir = BulbulConfig.dataDir(this)
+    val dir = SwaralipiConfig.dataDir(this)
     val handler = Handler(Looper.getMainLooper())
     @Suppress("DEPRECATION")
     configObserver = object : FileObserver(dir.absolutePath, CLOSE_WRITE or MODIFY) {
@@ -205,7 +216,7 @@ class MainActivity : TauriActivity() {
     }
 
     val label = TextView(this).apply {
-      text = "Bulbul needs ${missingPermissionsLabel()} to work."
+      text = "Swaralipi needs ${missingPermissionsLabel()} to work."
       setTextColor(if (dark) 0xFFF1E9D8.toInt() else 0xFF3A2E1A.toInt())
       textSize = 14f
       layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f)
@@ -252,7 +263,7 @@ class MainActivity : TauriActivity() {
     }
     if (!Settings.canDrawOverlays(this)) missing.add("screen overlay")
     if (!SetupActivity.isAccessibilityServiceEnabled(
-        this, BulbulAccessibilityService::class.java,
+        this, SwaralipiAccessibilityService::class.java,
       )) {
       missing.add("accessibility")
     }
@@ -269,7 +280,7 @@ class MainActivity : TauriActivity() {
       PackageManager.PERMISSION_GRANTED
     val overlay = Settings.canDrawOverlays(this)
     val a11y = SetupActivity.isAccessibilityServiceEnabled(
-      this, BulbulAccessibilityService::class.java,
+      this, SwaralipiAccessibilityService::class.java,
     )
     return mic && overlay && a11y
   }

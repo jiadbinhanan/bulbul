@@ -6,6 +6,7 @@ import { createPortal } from "react-dom";
 import { invoke } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
 import { openUrl } from "@tauri-apps/plugin-opener";
+import { getVersion } from "@tauri-apps/api/app";
 import { applyTheme } from "../theme.js";
 import Combobox from "../components/Combobox.jsx";
 import ConfirmDialog from "../components/ConfirmDialog.jsx";
@@ -299,18 +300,19 @@ export default function SettingsView({
   }
 
   // Android has no keyless way to ask "is there a newer version on Play"
-  // (that needs the Google Play Developer API — real infra Bulbul doesn't
+  // (that needs the Google Play Developer API — real infra Swaralipi doesn't
   // have), and unlike desktop's GitHub-release channel, Play already
   // manages its own update rollout and notifications independently of the
   // app. So there's nothing to "check" here on Android — just open
-  // Bulbul's Play listing, where Play's own UI accurately shows
+  // Swaralipi's Play listing, where Play's own UI accurately shows
   // Update/Open. This also fixes what used to be actively wrong: the old
   // GitHub-based check pointed at a DIFFERENT package (GitHub ships
-  // com.bulbul.app; the Play build is xyz.bulbultypes.app), so a Play
+  // com.swaralipi.app; the Play build is com.swaralipi.app), so a Play
   // user "updating" that way would have tried to sideload a different app.
   async function checkUpdates() {
     if (IS_ANDROID) {
-      openUrl("https://play.google.com/store/apps/details?id=xyz.bulbultypes.app").catch(() => {});
+      // No Play Store listing exists yet for Swaralipi; GitHub releases carry APKs.
+      openUrl("https://github.com/jiadbinhanan/swaralipi/releases/latest").catch(() => {});
       return;
     }
     setUpdateState({ state: "checking", message: "" });
@@ -715,7 +717,7 @@ function PaneAccount({
         title="Groq API key"
         hint={hasKey
           ? "Connected. Used for speech-to-text and cleanup across English, Hindi, and standard languages."
-          : "Bulbul talks to Groq using your own key. Grab a free one from console.groq.com/keys."}
+          : "Swaralipi talks to Groq using your own key. Grab a free one from console.groq.com/keys."}
         stack
       >
         <div className="settings-key-row">
@@ -1458,7 +1460,7 @@ function PaneCloudSync({ config, updateConfig }) {
 
       <Row
         title="Remote directory"
-        hint="Folder path on your WebDAV server where Bulbul stores data (default: /DictationApp)."
+        hint="Folder path on your WebDAV server where Swaralipi stores data (default: /DictationApp)."
         stack
       >
         <div className="settings-key-row">
@@ -1558,7 +1560,7 @@ function PaneCloudSync({ config, updateConfig }) {
 
       <Row
         title="1-Click New Device Recovery"
-        hint="Setting up Bulbul on a new computer or phone? Fill in your WebDAV credentials above and click 'Connect & Restore'. Bulbul will decrypt credentials.json.enc, restoring your API keys, custom vocabulary, and context modes instantly, then fetch your history."
+        hint="Setting up Swaralipi on a new computer or phone? Fill in your WebDAV credentials above and click 'Connect & Restore'. Swaralipi will decrypt credentials.json.enc, restoring your API keys, custom vocabulary, and context modes instantly, then fetch your history."
         stack
       >
         <div style={{ marginTop: "6px" }}>
@@ -1612,7 +1614,7 @@ function PaneHotkeys({
     setRecordingHotkeyFor(null);
   };
   // macOS only: Mouse mode's event tap needs a system permission nothing
-  // else in Bulbul asks for (the hotkeys poll key state, the overlay polls
+  // else in Swaralipi asks for (the hotkeys poll key state, the overlay polls
   // the cursor — neither is gated). Without it the tap never installs and
   // Mouse mode is silently inert while its toggle still reads "on". Poll
   // on roughly the same cadence the backend retries the tap, so this
@@ -1710,7 +1712,7 @@ function PaneHotkeys({
             >
               Open System Settings
             </button>{" "}
-            and add Bulbul under Accessibility (and Input Monitoring, if listed).
+            and add Swaralipi under Accessibility (and Input Monitoring, if listed).
             It starts working within a few seconds — no restart needed.
           </p>
         )}
@@ -1755,7 +1757,7 @@ function PaneOverlay({ config, updateConfig }) {
     <>
       <ToggleRow
         title="Floating bubble overlay"
-        hint="The voice-first System Keyboard is Bulbul's primary interface on Android. Enable this if you also want an on-screen floating bubble."
+        hint="The voice-first System Keyboard is Swaralipi's primary interface on Android. Enable this if you also want an on-screen floating bubble."
         checked={config.floating_bubble_enabled ?? false}
         onChange={(v) => updateConfig({ ...config, floating_bubble_enabled: v })}
       />
@@ -1928,7 +1930,7 @@ function PanePersonalization({ config, updateConfig }) {
       />
       <ToggleRow
         title="Learn from my corrections"
-        hint="When you edit what Bulbul typed, it remembers and applies the same fix next time. Password fields are always skipped."
+        hint="When you edit what Swaralipi typed, it remembers and applies the same fix next time. Password fields are always skipped."
         checked={config.learn_corrections !== false}
         onChange={(v) => updateConfig({ ...config, learn_corrections: v })}
       />
@@ -1949,14 +1951,14 @@ function PaneStartup({ config, updateConfig, autostart, onAutostartChange, autos
         <p className="err small" role="alert">{autostartError}</p>
       )}
       <ToggleRow
-        title="Open this window when Bulbul starts"
+        title="Open this window when Swaralipi starts"
         hint="Off = land straight in the tray."
         checked={!!config.open_dashboard_on_launch}
         onChange={(v) => updateConfig({ ...config, open_dashboard_on_launch: v })}
       />
       <ToggleRow
         title="Hide tray icon"
-        hint={`Bulbul keeps running in the background and your hotkey still works. The pill only appears while you're dictating. ${RELAUNCH_HINT}`}
+        hint={`Swaralipi keeps running in the background and your hotkey still works. The pill only appears while you're dictating. ${RELAUNCH_HINT}`}
         checked={!!config.hide_tray}
         onChange={(v) => onHideTrayChange?.(v)}
       />
@@ -1996,14 +1998,14 @@ function PanePrivacy({ config, updateConfig }) {
 }
 
 function PaneAbout({ checkUpdates, updateState, onResetSetup, stagedUpdate, installUpdate, installing }) {
-  const [copied, setCopied] = useState(false);
-  const copyEmail = async () => {
-    try {
-      await navigator.clipboard.writeText("support@bulbultypes.xyz");
-      setCopied(true);
-      setTimeout(() => setCopied(false), 1600);
-    } catch {}
-  };
+  const [appVersion, setAppVersion] = useState("2.0.0");
+  useEffect(() => {
+    let active = true;
+    getVersion()
+      .then((v) => { if (active && v) setAppVersion(v); })
+      .catch(() => {});
+    return () => { active = false; };
+  }, []);
   // Once an update is staged — by this same button (check_for_updates now
   // downloads eagerly, not just reports) or by the background watcher
   // finding one first — the button IS the install action, not a second
@@ -2017,10 +2019,10 @@ function PaneAbout({ checkUpdates, updateState, onResetSetup, stagedUpdate, inst
         title="Updates"
         hint={
           IS_ANDROID
-            ? "Play Store keeps Bulbul up to date."
+            ? "Check GitHub Releases for the latest Swaralipi APK."
             : ready
-              ? "Downloaded. It installs automatically next time Bulbul starts."
-              : "Bulbul checks GitHub releases on a schedule."
+              ? "Downloaded. It installs automatically next time Swaralipi starts."
+              : "Swaralipi checks GitHub releases on a schedule."
         }
         stack
       >
@@ -2032,7 +2034,7 @@ function PaneAbout({ checkUpdates, updateState, onResetSetup, stagedUpdate, inst
           ) : (
             <button onClick={checkUpdates} disabled={updateState.state === "checking"}>
               {IS_ANDROID
-                ? "Open Play Store"
+                ? "Open GitHub Releases"
                 : updateState.state === "checking"
                   ? "Checking…"
                   : "Check for updates"}
@@ -2053,30 +2055,20 @@ function PaneAbout({ checkUpdates, updateState, onResetSetup, stagedUpdate, inst
       </Row>
       <Row
         title="Help & support"
-        hint="Questions, bugs, or feedback — every message is read."
+        hint="Questions, bugs, or feedback — open an issue on GitHub."
         stack
       >
         <div
           className="row"
           style={{ display: "flex", gap: 8, flexWrap: "wrap", alignItems: "center" }}
         >
-          <code style={{ userSelect: "text" }}>support@bulbultypes.xyz</code>
-          <button onClick={copyEmail}>
-            {copied ? "Copied" : "Copy email"}
-          </button>
-          <button onClick={() => openUrl("https://github.com/codedpool/bulbul/issues/new")}>
+          <button onClick={() => openUrl("https://github.com/jiadbinhanan/swaralipi/issues/new")}>
             Report on GitHub
-          </button>
-          <button onClick={() => openUrl("https://bulbultypes.xyz")}>
-            Website
           </button>
         </div>
       </Row>
       <p className="muted small settings-note">
-        Bulbul v1.2.2 · GPL-3.0 · made with care · <a
-          href="#"
-          onClick={(e) => { e.preventDefault(); openUrl("https://bulbultypes.xyz"); }}
-        >bulbultypes.xyz</a>
+        Swaralipi v{appVersion} · GPL-3.0 · made with care
       </p>
     </>
   );

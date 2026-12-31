@@ -78,7 +78,7 @@ jobs:
         uses: tauri-apps/tauri-action@v0
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-          # The minisign private signing key (contents of bulbul.key)
+          # The minisign private signing key (contents of swaralipi.key)
           # and its passphrase. Set in repo Settings → Secrets and
           # variables → Actions. tauri-action passes them through to
           # `tauri build`, which uses them to sign the installer.
@@ -90,7 +90,7 @@ jobs:
           # Tag → release mapping. github.ref_name is "v1.1.0" for a tag
           # push, which both names the release and labels the assets.
           tagName: ${{ github.ref_name }}
-          releaseName: 'Bulbul ${{ github.ref_name }}'
+          releaseName: 'Swaralipi ${{ github.ref_name }}'
           releaseBody: |
             ## What's new
 
@@ -100,18 +100,18 @@ jobs:
 
             **Windows**:
             ```powershell
-            irm https://bulbultypes.xyz/install.ps1 | iex
+            irm https://raw.githubusercontent.com/jiadbinhanan/swaralipi/main/install.ps1 | iex
             ```
 
             **macOS**:
             ```sh
-            curl -fsSL https://bulbultypes.xyz/install.sh | sh
+            curl -fsSL https://raw.githubusercontent.com/jiadbinhanan/swaralipi/main/install-dev.sh | sh
             ```
             Direct DMG download: triggers Gatekeeper "unidentified developer" warning the first time. Right-click → Open → Open to bypass.
 
             **Linux** (Ubuntu 22.04+, Fedora, etc.):
             ```sh
-            curl -fsSL https://bulbultypes.xyz/install.sh | sh
+            curl -fsSL https://raw.githubusercontent.com/jiadbinhanan/swaralipi/main/install-dev.sh | sh
             ```
             Or download `.deb` / `.rpm` / `.AppImage` directly.
 
@@ -133,7 +133,7 @@ jobs:
 
   # Android APK, attached to the same draft release the desktop matrix
   # created. Runs after publish-tauri so the release exists to upload
-  # into. Release-signed with the Bulbul keystore when the ANDROID_KEYSTORE_*
+  # into. Release-signed with the Swaralipi keystore when the ANDROID_KEYSTORE_*
   # secrets are set (so public users get a stable signing identity and can
   # auto-update across releases); falls back to debug signing if they're
   # absent (e.g. on a fork) — still sideload-installable.
@@ -172,7 +172,7 @@ jobs:
         # secrets so gradle picks the release signer over the debug fallback.
         # No-ops when the secret is unset (forks/PRs) — the build then debug-
         # signs, exactly as before. Requires repo secrets:
-        #   ANDROID_KEYSTORE_BASE64   base64 of bulbul-release.jks (base64 -w0)
+        #   ANDROID_KEYSTORE_BASE64   base64 of swaralipi-release.jks (base64 -w0)
         #   ANDROID_KEYSTORE_PASSWORD  keystore (store) password
         #   ANDROID_KEY_ALIAS          key alias
         #   ANDROID_KEY_PASSWORD       key password
@@ -186,7 +186,7 @@ jobs:
             echo "::warning::ANDROID_KEYSTORE_BASE64 is not set — release APK will use an ephemeral debug key! Set ANDROID_KEYSTORE_BASE64/PASSWORD/ALIAS/KEY_PASSWORD secrets so users can upgrade APKs in place."
             exit 0
           fi
-          KS="$RUNNER_TEMP/bulbul-release.jks"
+          KS="$RUNNER_TEMP/swaralipi-release.jks"
           echo "$ANDROID_KEYSTORE_BASE64" | base64 -d > "$KS"
           {
             echo "storeFile=$KS"
@@ -218,7 +218,7 @@ jobs:
         run: |
           APK=$(find src-tauri/gen/android/app/build/outputs/apk -name '*.apk' -path '*release*' | head -n1)
           if [ -z "$APK" ]; then echo "No APK produced"; exit 1; fi
-          OUT="bulbul-${GITHUB_REF_NAME#v}-arm64.apk"
+          OUT="swaralipi-${GITHUB_REF_NAME#v}-arm64.apk"
           cp "$APK" "$OUT"
           gh release upload "$GITHUB_REF_NAME" "$OUT" --clobber
         env:
@@ -226,7 +226,7 @@ jobs:
 
   # Version-less copies of each installer, so the website (and anyone else) can
   # link a direct download that always resolves to the current build:
-  #   https://github.com/codedpool/bulbul/releases/latest/download/<stable-name>
+  #   https://github.com/jiadbinhanan/swaralipi/releases/latest/download/<stable-name>
   # GitHub serves these with an attachment disposition, so the file downloads
   # directly — no versioned filename to update, no GitHub page in between.
   # Runs after the desktop + Android assets exist on the (draft) release.
@@ -251,10 +251,10 @@ jobs:
           # Patterns are anchored on the version-independent suffix and avoid
           # the .sig / .msi companions.
           MAP="
-          *_x64-setup.exe|Bulbul-windows-x64-setup.exe
-          *_universal.dmg|Bulbul-macos-universal.dmg
-          *_amd64.AppImage|Bulbul-linux-x86_64.AppImage
-          *-arm64.apk|Bulbul-android-arm64.apk
+          *_x64-setup.exe|Swaralipi-windows-x64-setup.exe
+          *_universal.dmg|Swaralipi-macos-universal.dmg
+          *_amd64.AppImage|Swaralipi-linux-x86_64.AppImage
+          *-arm64.apk|Swaralipi-android-arm64.apk
           "
 
           mkdir -p aliases

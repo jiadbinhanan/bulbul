@@ -92,7 +92,7 @@ export default function StyleView({ config, updateConfig }) {
             Style <span className="beta-badge">Beta</span>
           </h1>
           <p className="muted small">
-            Apply a per-app tone to your transcripts. Bulbul detects the app you're dictating into and adjusts the tone to match.
+            Apply a per-app tone to your transcripts. Swaralipi detects the app you're dictating into and adjusts the tone to match.
           </p>
         </div>
         <label className="style-master-toggle">
@@ -109,9 +109,9 @@ export default function StyleView({ config, updateConfig }) {
       </header>
 
       <FeatureHero
-        dismissKey="bulbul.style.hero.dismissed"
+        dismissKey="swaralipi.style.hero.dismissed"
         title={<>One voice, <em>many tones.</em></>}
-        blurb="Bulbul detects the app you're dictating into and adjusts the tone to match — formal in email, casual in chat."
+        blurb="Swaralipi detects the app you're dictating into and adjusts the tone to match — formal in email, casual in chat."
         image={featureStyleImg}
       />
 
@@ -209,7 +209,7 @@ function AppOverrides({ overrides, onChange, disabled }) {
       <header className="style-overrides-header">
         <h3>Custom apps</h3>
         <p className="muted small">
-          Map a specific app to a category. Overrides Bulbul's built-in
+          Map a specific app to a category. Overrides Swaralipi's built-in
           mappings — useful when an app you use (e.g. Notion, Obsidian, Cursor)
           doesn't fit the defaults.
         </p>

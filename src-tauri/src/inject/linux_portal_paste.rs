@@ -112,7 +112,7 @@ fn spawn_enigo_backend() {
     // current-thread tokio runtime internally (custom_block_on), which
     // must not run inside tauri's async runtime.
     std::thread::Builder::new()
-        .name("bulbul-eis-paste".into())
+        .name("swaralipi-eis-paste".into())
         .spawn(move || {
             use enigo::{
                 Direction::{Press, Release},

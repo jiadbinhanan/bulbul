@@ -16,7 +16,7 @@
 //!   runtime; failures are logged at debug and dropped. Telemetry must
 //!   never delay a dictation or surface an error to the UI.
 //! - **Anon ID is durable and local.** A v4 UUID is generated on first run
-//!   and persisted to `%APPDATA%\Bulbul\telemetry_id`. Resetting the file
+//!   and persisted to `%APPDATA%\Swaralipi\telemetry_id`. Resetting the file
 //!   gives the user a fresh identity.
 //! - **The publishable key in the binary is safe by design.** The Supabase
 //!   `events` table has Row-Level Security enabled with an INSERT-only

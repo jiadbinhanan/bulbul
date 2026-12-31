@@ -1,17 +1,17 @@
-# Contributing to Bulbul
+# Contributing to Swaralipi
 
-Bulbul is a small open-source project maintained by one person. Contributions are welcome, and so is just hanging out in [Discussions](https://github.com/codedpool/bulbul/discussions) telling me what you wish it did differently.
+Swaralipi is a small open-source project maintained by one person. Contributions are welcome, and so is just hanging out in [Discussions](https://github.com/jiadbinhanan/swaralipi/discussions) telling me what you wish it did differently.
 
 ## TL;DR
 
-- **Found a bug?** Open an [issue](https://github.com/codedpool/bulbul/issues/new/choose) using the **Bug report** template.
-- **Have a feature idea?** Start a thread in [Discussions -> Ideas](https://github.com/codedpool/bulbul/discussions/categories/ideas) first. If we land on a concrete design, that becomes an issue + a PR.
-- **Just want help?** [Discussions -> Q&A](https://github.com/codedpool/bulbul/discussions/categories/q-a).
+- **Found a bug?** Open an [issue](https://github.com/jiadbinhanan/swaralipi/issues/new/choose) using the **Bug report** template.
+- **Have a feature idea?** Start a thread in [Discussions -> Ideas](https://github.com/jiadbinhanan/swaralipi/discussions/categories/ideas) first. If we land on a concrete design, that becomes an issue + a PR.
+- **Just want help?** [Discussions -> Q&A](https://github.com/jiadbinhanan/swaralipi/discussions/categories/q-a).
 - **Sending a PR?** Open an issue first for anything bigger than a typo fix, so we don't both build the wrong thing.
 
 ## Setup
 
-Bulbul is a Tauri 2 app - Rust backend, React/Vite frontend, plus a Kotlin layer on Android. It ships on Windows, macOS, Linux, and Android.
+Swaralipi is a Tauri 2 app - Rust backend, React/Vite frontend, plus a Kotlin layer on Android. It ships on Windows, macOS, Linux, and Android.
 
 Everyone needs:
 
@@ -28,8 +28,8 @@ Plus, per platform:
 Then:
 
 ```bash
-git clone https://github.com/codedpool/bulbul.git
-cd bulbul
+git clone https://github.com/jiadbinhanan/swaralipi.git
+cd swaralipi
 npm install
 npm run tauri dev
 ```
@@ -78,7 +78,7 @@ src-tauri/                    # Rust backend (Tauri 2)
                               #   uinput/portal on Linux)
     groq.rs                   # Groq Whisper STT + cleanup LLM client
     model_config.rs           # Remote cleanup-model chain, fetched from
-                              #   bulbultypes.xyz and cached locally
+                              #   github.com/jiadbinhanan/swaralipi and cached locally
     db.rs                     # SQLite - dictation log, dictionary, snippets, transforms
     config.rs                 # Config schema, persistence, defaults
     telemetry.rs              # Opt-out anonymous usage stats -> Supabase
@@ -98,7 +98,7 @@ src-tauri/                    # Rust backend (Tauri 2)
                               #   + version-less "stable alias" copies
 .github/workflows/*-dev.yml   # Manual rolling dev builds per platform
 docs/                         # End-user docs (SmartScreen FAQ)
-install.ps1                   # Windows install script served from bulbultypes.xyz
+install.ps1                   # Windows install script served from github.com/jiadbinhanan/swaralipi
 ```
 
 ## Code style
@@ -135,8 +135,8 @@ Don't @-mention the maintainer in the commit; the PR/issue thread is where conve
 
 Look at:
 
-- [Issues tagged `good first issue`](https://github.com/codedpool/bulbul/issues?q=is%3Aopen+label%3A%22good+first+issue%22) - small, well-scoped, no architecture decisions involved
-- [Issues tagged `help wanted`](https://github.com/codedpool/bulbul/issues?q=is%3Aopen+label%3A%22help+wanted%22) - bigger, but the design is clear
+- [Issues tagged `good first issue`](https://github.com/jiadbinhanan/swaralipi/issues?q=is%3Aopen+label%3A%22good+first+issue%22) - small, well-scoped, no architecture decisions involved
+- [Issues tagged `help wanted`](https://github.com/jiadbinhanan/swaralipi/issues?q=is%3Aopen+label%3A%22help+wanted%22) - bigger, but the design is clear
 - [The Unreleased section in CHANGELOG.md](CHANGELOG.md#unreleased) - what's on deck
 
 ## What probably won't get merged
@@ -157,4 +157,4 @@ By contributing, you agree your changes are released under the [GPL-3.0 license]
 
 ## Thanks
 
-If you got this far, you're already helping. Feel free to drop into [Discussions](https://github.com/codedpool/bulbul/discussions) and say hi.
+If you got this far, you're already helping. Feel free to drop into [Discussions](https://github.com/jiadbinhanan/swaralipi/discussions) and say hi.

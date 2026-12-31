@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: GPL-3.0-only
-// Copyright (c) 2026 Romanch Roshan Singh & Bulbul contributors
+// Copyright (c) 2026 Romanch Roshan Singh & Swaralipi contributors
 
 import { useEffect, useMemo, useState } from "react";
 import { invoke } from "@tauri-apps/api/core";
@@ -397,7 +397,7 @@ function WordSubstitutionsTab() {
       </div>
 
       <FeatureHero
-        dismissKey="bulbul.dictionary.hero.dismissed"
+        dismissKey="swaralipi.dictionary.hero.dismissed"
         title={<>Names, brands, jargon — <em>spelled right</em> every time.</>}
         samples={DICTIONARY_HERO_SAMPLES}
         image={featureDictionaryImg}
@@ -408,7 +408,7 @@ function WordSubstitutionsTab() {
           <div className="dict-suggestions-head">
             <h3>Suggested from your edits</h3>
             <span className="muted small">
-              Words you fixed by hand after dictating. Add the ones you want Bulbul to spell this way automatically.
+              Words you fixed by hand after dictating. Add the ones you want Swaralipi to spell this way automatically.
             </span>
           </div>
           {suggestions.map((s) => (
@@ -565,7 +565,7 @@ function EntryForm({ initial, onSave, onCancel }) {
         )}
         <input
           type="text"
-          placeholder={showFrom ? "...spell it like this" : "Term Bulbul should learn (e.g. \"Groq\", \"Romanch\")"}
+          placeholder={showFrom ? "...spell it like this" : "Term Swaralipi should learn (e.g. \"Groq\", \"Romanch\")"}
           value={term}
           onChange={(e) => setTerm(e.target.value)}
           onKeyDown={onKey}

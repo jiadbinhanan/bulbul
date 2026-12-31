@@ -44,15 +44,15 @@ export default function ScratchpadView() {
   }, []);
 
   // Dictation into the INLINE scratchpad view (dashboard sidebar →
-  // Scratchpad). The orchestrator emits `bulbul-focused-insert` to the
-  // main window when Bulbul is foreground on Mac but the standalone
+  // Scratchpad). The orchestrator emits `swaralipi-focused-insert` to the
+  // main window when Swaralipi is foreground on Mac but the standalone
   // scratchpad isn't the target. We only consume when this textarea is
   // the current document focus — a stray emit from Home/Insights is a
   // silent no-op that way, and the standalone window's own listener
   // (which fires on `scratchpad-append`, a different event) still owns
   // its case.
   useEffect(() => {
-    const un = listen("bulbul-focused-insert", (event) => {
+    const un = listen("swaralipi-focused-insert", (event) => {
       const incoming = String(event.payload || "");
       if (!incoming) return;
       const el = bodyRef.current;
@@ -84,7 +84,7 @@ export default function ScratchpadView() {
 
   // Runs a transform on the current textarea selection. Invoked two ways:
   // by clicking a transform chip, and by the global transform hotkey when
-  // Bulbul's own window is focused (the backend emits "run-transform-in-app"
+  // Swaralipi's own window is focused (the backend emits "run-transform-in-app"
   // — see the listener below, and the TransformTriggered handler in
   // desktop.rs). The old global-shortcut-only path couldn't reach this
   // webview textarea, which is why the hotkey did nothing here on macOS.
@@ -137,7 +137,7 @@ export default function ScratchpadView() {
   transformsRef.current = transforms;
 
   // The global transform hotkey (⌘/Alt+1..9) is routed here by the backend
-  // when Bulbul's own window is focused (it emits "run-transform-in-app"),
+  // when Swaralipi's own window is focused (it emits "run-transform-in-app"),
   // so it can act on THIS webview textarea's selection — the OS-selection
   // pipeline can't reach a webview, which is why the hotkey did nothing in
   // the in-dashboard scratchpad on macOS. Same path as clicking the chip;
@@ -313,7 +313,7 @@ export default function ScratchpadView() {
             </header>
 
             <FeatureHero
-              dismissKey="bulbul.scratchpad.hero.dismissed"
+              dismissKey="swaralipi.scratchpad.hero.dismissed"
               title={<>Quick thoughts you <em>don't want to lose.</em></>}
               blurb="Dictate or type freely. Notes auto-save as you go — no save buttons, no folders, just a place for the things that would otherwise live in your head."
               image={featureScratchpadImg}
@@ -449,7 +449,7 @@ export default function ScratchpadView() {
       </header>
 
       <FeatureHero
-        dismissKey="bulbul.scratchpad.hero.dismissed"
+        dismissKey="swaralipi.scratchpad.hero.dismissed"
         title={<>Quick thoughts you <em>don't want to lose.</em></>}
         blurb="Dictate or type freely. Notes auto-save as you go — no save buttons, no folders, just a place for the things that would otherwise live in your head."
         image={featureScratchpadImg}
@@ -495,7 +495,7 @@ export default function ScratchpadView() {
           {activeId == null ? (
             <div className="scratch-empty">
               <h2>For quick thoughts you want to come back to</h2>
-              <p className="muted">Click "New note" to start. Bulbul saves automatically.</p>
+              <p className="muted">Click "New note" to start. Swaralipi saves automatically.</p>
             </div>
           ) : (
             <>

@@ -433,7 +433,7 @@ const CLEANUP_FALLBACK: &[&str] = &[
 /// deprecations underneath it.
 ///
 /// The fallback order itself comes from `model_config::cached_cleanup_chain`
-/// when a remote fetch from bulbultypes.xyz/models.json has ever succeeded
+/// when an optional remote model config fetch has ever succeeded
 /// (a local disk read, not a network call — this never adds latency to a
 /// dictation) — that's what lets a future Groq model rotation be fixed by
 /// editing that JSON file instead of shipping a release. Falls back to the
@@ -855,7 +855,7 @@ pub async fn execute_transform(
     Err(last_err.unwrap_or_else(|| anyhow!("all transform models in the fallback chain failed")))
 }
 
-const VOICE_PROFILE_SYSTEM_PROMPT: &str = "You are writing a personalized 'voice profile' for a user of a voice dictation app called Bulbul.\n\
+const VOICE_PROFILE_SYSTEM_PROMPT: &str = "You are writing a personalized 'voice profile' for a user of a voice dictation app called Swaralipi.\n\
 \n\
 Write TWO short narrative blurbs (each 2-3 sentences), in second person (\"You...\"), describing:\n\
 1. voice_profile: the user's typical content, topics, and writing style\n\
@@ -992,7 +992,7 @@ pub async fn list_cerebras_models(api_key: &str) -> Result<Vec<String>> {
 
 /// List Groq's currently-served model ids (OpenAI-compatible GET
 /// /v1/models). Used by the remote model-config safety net to cross-check
-/// the cleanup chain fetched from bulbultypes.xyz against what Groq
+/// the optional cached cleanup chain against what Groq
 /// actually still serves, so a stale or forgotten site update can't lead
 /// dictation with a model Groq has since retired.
 pub async fn list_groq_models(api_key: &str) -> Result<Vec<String>> {

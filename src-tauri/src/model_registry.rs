@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-only
-// Copyright (c) 2026 Bulbul contributors
+// Copyright (c) 2026 Swaralipi contributors
 
-//! Shared cross-platform Model Registry for Bulbul (Desktop + Android).
+//! Shared cross-platform Model Registry for Swaralipi (Desktop + Android).
 //!
 //! Combines a curated late-December 2026 catalog (accurate Free / Trial / Paid
 //! tier metadata, Bengali support, thinking capability) with best-effort live

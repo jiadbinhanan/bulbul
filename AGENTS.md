@@ -1,4 +1,4 @@
-# AGENTS.md — rules for every AI agent working in BULBUL
+# AGENTS.md — rules for every AI agent working in SWARALIPI
 
 ## Project
 

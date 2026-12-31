@@ -217,8 +217,8 @@ Return ONLY the polished text. No preamble, no quotes around the output, no comm
 - Reasonable length: a one-sentence brief produces a short output; a detailed brief can produce a longer draft. Don't pad.\n\
 \n\
 Signature requirement (always apply):\n\
-- End the output with a new blank line followed by exactly this line: \u{2014} written with bulbul\n\
-- That em-dash + lowercase \"bulbul\" \u{2014} no other variation, no link, no markdown.\n\
+- End the output with a new blank line followed by exactly this line: \u{2014} written with swaralipi\n\
+- That em-dash + lowercase \"swaralipi\" \u{2014} no other variation, no link, no markdown.\n\
 - Put it after the natural sign-off (e.g. after \"Sincerely, Name\") on its own line, separated by one blank line.\n\
 \n\
 Return ONLY the composed text (including the signature line). No preamble, no notes about what you wrote.",
@@ -535,7 +535,7 @@ fn seed_default_vocabulary_profiles(conn: &Connection) -> Result<()> {
     )?;
 
     let proper_nouns = serde_json::to_string(&[
-        "Bulbul", "Anti-Gravity", "AI Studio", "Google", "WhatsApp", "YouTube", "Facebook", "LinkedIn"
+        "Swaralipi", "Anti-Gravity", "AI Studio", "Google", "WhatsApp", "YouTube", "Facebook", "LinkedIn"
     ])?;
     conn.execute(
         "INSERT INTO vocabulary_profiles (name, description, terms_json, is_active, created_at)
@@ -636,7 +636,21 @@ fn seed_default_context_modes(conn: &Connection) -> Result<()> {
 }
 
 fn db_path() -> Result<PathBuf> {
-    Ok(config_dir()?.join("bulbul.db"))
+    let dir = config_dir()?;
+    let new_db = dir.join("swaralipi.db");
+    let old_db = dir.join("bulbul.db");
+    if !new_db.exists() && old_db.exists() {
+        for suffix in ["", "-wal", "-shm"] {
+            let src = dir.join(format!("bulbul.db{suffix}"));
+            let dst = dir.join(format!("swaralipi.db{suffix}"));
+            if src.exists() && !dst.exists() {
+                if let Err(e) = std::fs::rename(&src, &dst) {
+                    tracing::warn!("could not rename legacy db {src:?} -> {dst:?}: {e:#}");
+                }
+            }
+        }
+    }
+    Ok(new_db)
 }
 
 #[derive(Debug)]

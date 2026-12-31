@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: GPL-3.0-only
-// Copyright (c) 2026 Bulbul contributors
+// Copyright (c) 2026 Swaralipi contributors
 
 const DEFAULT_SIZE = 192;
 const DEFAULT_QUALITY = 0.78;

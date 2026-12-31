@@ -157,7 +157,7 @@ pub fn register(
         let tx = tx.clone();
         let specs = specs.clone();
         thread::Builder::new()
-            .name("bulbul-evdev".into())
+            .name("swaralipi-evdev".into())
             .spawn(move || reader_loop(device, path, specs, tx, generation))
             .ok();
     }
@@ -247,7 +247,7 @@ const C_RALT: u16 = KeyCode::KEY_RIGHTALT.0;
 const C_LMETA: u16 = KeyCode::KEY_LEFTMETA.0;
 const C_RMETA: u16 = KeyCode::KEY_RIGHTMETA.0;
 
-/// Map a Bulbul key-name (the normalized form from `normalize_key_name`)
+/// Map a Swaralipi key-name (the normalized form from `normalize_key_name`)
 /// to an evdev KeyCode. Covers everything the recorder can produce.
 fn key_name_to_evdev(name: &str) -> Option<KeyCode> {
     Some(match name {

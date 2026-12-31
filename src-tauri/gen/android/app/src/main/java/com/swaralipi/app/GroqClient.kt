@@ -13,7 +13,7 @@
 // falling back to whisper-large-v3 if turbo fails. Mirrors the desktop STT
 // chain (groq.rs STT_FALLBACK) so a decommissioned model can't kill dictation.
 
-package com.bulbul.app
+package com.swaralipi.app
 
 import android.content.Context
 import android.util.Log
@@ -27,14 +27,14 @@ import java.net.URL
 
 object GroqClient {
 
-    private const val TAG = "BulbulGroq"
+    private const val TAG = "SwaralipiGroq"
     private const val ENDPOINT = "https://api.groq.com/openai/v1/audio/transcriptions"
     private const val CHAT_ENDPOINT = "https://api.groq.com/openai/v1/chat/completions"
     /// STT model order, primary-first — mirrors the desktop STT chain
     /// (groq.rs STT_FALLBACK). turbo is fast; large-v3 is the resilience
     /// fallback so a decommissioned turbo doesn't kill dictation.
     private val STT_MODELS = listOf("whisper-large-v3-turbo", "whisper-large-v3")
-    private const val BOUNDARY = "----BulbulMultipartBoundary"
+    private const val BOUNDARY = "----SwaralipiMultipartBoundary"
     private const val CRLF = "\r\n"
 
     /// Posts the WAV bytes to Groq Whisper and returns the transcript.
@@ -146,14 +146,14 @@ object GroqClient {
     /// [primaryModel, ...fallback] (deduped) and returns the first non-null;
     /// null only if EVERY model fails (rate-limit / dead model / network),
     /// so a rate-limited cleanup model no longer breaks a transform. The
-    /// fallback order comes from BulbulConfig.cachedCleanupChain when a
+    /// fallback order comes from SwaralipiConfig.cachedCleanupChain when a
     /// remote fetch has ever succeeded (see Cleanup.cleanupChain), else the
     /// embedded CHAT_FALLBACK seed.
     fun chatWithFallback(context: Context, apiKey: String, systemPrompt: String, userText: String, primaryModel: String): String? {
         val chain = ArrayList<String>()
         val p = primaryModel.trim()
         if (p.isNotEmpty()) chain.add(p)
-        val fallback = BulbulConfig.cachedCleanupChain(context) ?: CHAT_FALLBACK
+        val fallback = SwaralipiConfig.cachedCleanupChain(context) ?: CHAT_FALLBACK
         for (m in fallback) if (!chain.contains(m)) chain.add(m)
         for (model in chain) {
             val out = chat(apiKey, systemPrompt, userText, model)

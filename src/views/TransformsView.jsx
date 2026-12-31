@@ -120,8 +120,8 @@ export default function TransformsView() {
           <h1>Transforms</h1>
           <p className="muted small">
             {IS_ANDROID
-              ? "One-tap rewrite styles — polish, retone, or restructure. The one marked default is what Bulbul uses everywhere else."
-              : `Select text anywhere, press ${IS_MAC ? "⌘1 through ⌘6" : "Alt+1 through Alt+6"}, and Bulbul rewrites it — polish, retone, or restructure. The one marked default is what Bulbul uses everywhere else.`}
+              ? "One-tap rewrite styles — polish, retone, or restructure. The one marked default is what Swaralipi uses everywhere else."
+              : `Select text anywhere, press ${IS_MAC ? "⌘1 through ⌘6" : "Alt+1 through Alt+6"}, and Swaralipi rewrites it — polish, retone, or restructure. The one marked default is what Swaralipi uses everywhere else.`}
           </p>
         </div>
         <div className="header-actions">
@@ -138,7 +138,7 @@ export default function TransformsView() {
       </header>
 
       <FeatureHero
-        dismissKey="bulbul.transforms.hero.dismissed"
+        dismissKey="swaralipi.transforms.hero.dismissed"
         title={
           IS_ANDROID ? (
             <>Rewrite any text — <em>right from the menu.</em></>
@@ -154,14 +154,14 @@ export default function TransformsView() {
           not deleted, in case the image treatment doesn't cover this
           ground well enough and the explicit steps need to come back.
       {IS_ANDROID && (
-        <HowToCard title="How transforms work" storageKey="bulbul.transforms.howto">
+        <HowToCard title="How transforms work" storageKey="swaralipi.transforms.howto">
           <ol className="howto-steps">
             <li>Select text in any app.</li>
             <li>
-              In the pop-up toolbar (Copy · Paste · …), tap <strong>Bulbul</strong> — it may
+              In the pop-up toolbar (Copy · Paste · …), tap <strong>Swaralipi</strong> — it may
               be under the ⋮ / "More" button.
             </li>
-            <li>Pick a style below. Bulbul rewrites the selection in place.</li>
+            <li>Pick a style below. Swaralipi rewrites the selection in place.</li>
           </ol>
           <p className="howto-tip">
             Each card's prompt is exactly what the AI is told to do — tap a card to edit it, or create your own.
@@ -237,7 +237,7 @@ function humanizeBindingError(raw) {
     return "another app is already using this combo";
   }
   if (s.includes("access") || s.includes("denied")) {
-    return "Windows denied the registration (try restarting Bulbul as the same user)";
+    return "Windows denied the registration (try restarting Swaralipi as the same user)";
   }
   if (s.includes("not representable")) {
     return "this combo isn't a Windows-valid shortcut";

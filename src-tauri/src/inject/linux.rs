@@ -150,7 +150,7 @@ pub fn inject_text(text: &str) -> Result<()> {
     }
 
     // On Wayland, always take the Wayland path: its clipboard write
-    // (wl-copy) is the one that survives Bulbul being unfocused, and
+    // (wl-copy) is the one that survives Swaralipi being unfocused, and
     // its keystroke chain already ends in an XWayland last resort —
     // see inject_text_wayland. Re-running the full X11 path out here
     // would rewrite the clipboard via arboard and clobber the good
@@ -242,7 +242,7 @@ fn inject_text_wayland(text: &str) -> Result<()> {
     // Clipboard via wl-copy if available, else fall back to arboard.
     // This choice matters more than it looks: wl-copy forks a process
     // that *holds* the Wayland selection, so the paste target can read
-    // it even though Bulbul's own window isn't focused. arboard sets and
+    // it even though Swaralipi's own window isn't focused. arboard sets and
     // returns — and on Wayland a background app frequently loses the
     // selection immediately, so the subsequent Ctrl+V pastes stale or
     // empty content. That's the #1 cause of "dictation recorded but
@@ -335,7 +335,7 @@ fn send_combo_wayland(combo: Combo) -> Result<()> {
 
     // Portal next — native, no privilege. Asking while it's down is what
     // triggers its self-healing re-init, so a user who approves the
-    // permission dialog late still converges without restarting Bulbul.
+    // permission dialog late still converges without restarting Swaralipi.
     let key = match combo {
         Combo::CtrlV => super::linux_portal_paste::EV_V,
         Combo::CtrlC => super::linux_portal_paste::EV_C,

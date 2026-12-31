@@ -22,7 +22,7 @@
 // monologue, this needs to move to a chunked uploader so memory
 // doesn't blow up.
 
-package com.bulbul.app
+package com.swaralipi.app
 
 import android.Manifest
 import android.content.Context
@@ -128,7 +128,7 @@ class AudioRecorder(private val context: Context) {
         startedAtMs = System.currentTimeMillis()
         r.startRecording()
 
-        thread = thread(name = "BulbulAudioReader", isDaemon = true) {
+        thread = thread(name = "SwaralipiAudioReader", isDaemon = true) {
             val buf = ByteArray(READ_CHUNK_BYTES)
             while (recording) {
                 val n = try {
@@ -305,7 +305,7 @@ class AudioRecorder(private val context: Context) {
     }
 
     companion object {
-        private const val TAG = "BulbulAudio"
+        private const val TAG = "SwaralipiAudio"
         const val SAMPLE_RATE_HZ = 16_000
         private const val NUM_CHANNELS = 1
         private const val BITS_PER_SAMPLE = 16

@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: GPL-3.0-only
-// Copyright (c) 2026 Romanch Roshan Singh & Bulbul contributors
+// Copyright (c) 2026 Romanch Roshan Singh & Swaralipi contributors
 
 import { useEffect, useRef, useState } from "react";
 import { invoke } from "@tauri-apps/api/core";

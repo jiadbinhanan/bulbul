@@ -9,7 +9,7 @@ body:
         others want the same thing.
 
         Once an idea is concrete enough that someone could build it, the
-        thread maintainer (or anyone) can promote it to a [feature-request issue](https://github.com/codedpool/bulbul/issues/new?template=feature_request.yml).
+        thread maintainer (or anyone) can promote it to a [feature-request issue](https://github.com/jiadbinhanan/swaralipi/issues/new?template=feature_request.yml).
 
   - type: textarea
     id: pain
@@ -51,4 +51,4 @@ body:
         - "Just me — niche use case"
         - "People with my workflow"
         - "Most users would notice"
-        - "Critical — blocking my use of Bulbul"
+        - "Critical — blocking my use of Swaralipi"

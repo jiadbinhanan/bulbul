@@ -6,7 +6,7 @@ import { invoke } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
 import { getCurrentWindow } from "@tauri-apps/api/window";
 import { openUrl } from "@tauri-apps/plugin-opener";
-import bulbulMark from "../assets/bulbul-mark.png";
+import swaralipiMark from "../assets/swaralipi-mark.png";
 import onboardGroq from "../assets/onboard-groq.png";
 import onboardLanguage from "../assets/onboard-language.png";
 import recapAssets from "@recap-assets";
@@ -18,7 +18,7 @@ import MouseButtonRecorder, { mouseButtonLabel } from "../components/MouseButton
 import { getAvatarInitials, resizeImageToAvatarDataUrl } from "../utils/avatar.js";
 import "./onboarding.css";
 
-// The stored hotkey VALUES are platform-independent — Bulbul's parser maps
+// The stored hotkey VALUES are platform-independent — Swaralipi's parser maps
 // "Win" to the OS meta key (Command on Mac, Super on Linux, Windows key on
 // Windows) and "Alt" to Option on Mac. Only the user-facing label + detail
 // copy needs to differ per platform so the wizard reads correctly.
@@ -103,10 +103,10 @@ const VIDEO_URL = `https://www.youtube.com/watch?v=${VIDEO_ID}`;
 const VIDEO_EMBED = `https://www.youtube-nocookie.com/embed/${VIDEO_ID}`;
 
 // Sample line deliberately seeded with "um", "uh", "like" so the cleanup
-// pass visibly removes them — the user sees Bulbul not just transcribe but
+// pass visibly removes them — the user sees Swaralipi not just transcribe but
 // clean. If they're on Raw mode every filler stays, which is also useful
 // feedback ("ah, that's what Raw mode means").
-const SAMPLE_LINE = "Hi Bulbul, um, this is, uh, my first test, and like, it looks great.";
+const SAMPLE_LINE = "Hi Swaralipi, um, this is, uh, my first test, and like, it looks great.";
 
 // Mac inserts a one-time Permissions step between Welcome and the API
 // key entry. Non-Mac platforms skip it (Windows has no permission gate;
@@ -259,12 +259,33 @@ export default function OnboardingWizard({ config, updateConfig, onComplete, rec
     };
   }, []);
 
+  // Android soft-keyboard safety: when any credential/API-key/name input gains
+  // focus on mobile, gently scroll it into the center of the visible area so
+  // the soft keyboard never obscures what the user is typing.
+  useEffect(() => {
+    if (!IS_ANDROID) return;
+    const onFocusIn = (e) => {
+      const tag = e.target?.tagName;
+      if (tag !== "INPUT" && tag !== "TEXTAREA") return;
+      const el = e.target;
+      const scroll = () => {
+        try {
+          el.scrollIntoView({ behavior: "smooth", block: "center" });
+        } catch {}
+      };
+      setTimeout(scroll, 120);
+      setTimeout(scroll, 360);
+    };
+    document.addEventListener("focusin", onFocusIn);
+    return () => document.removeEventListener("focusin", onFocusIn);
+  }, []);
+
   return (
     <div className="onb-shell">
       <header className="onb-top">
         <div className="onb-brand">
-          <img src={bulbulMark} alt="" className="onb-brand-mark" aria-hidden />
-          <span className="onb-brand-text">bulbul</span>
+          <img src={swaralipiMark} alt="" className="onb-brand-mark" aria-hidden />
+          <span className="onb-brand-text">swaralipi</span>
         </div>
         <div
           className="onb-progress"
@@ -347,7 +368,7 @@ export default function OnboardingWizard({ config, updateConfig, onComplete, rec
         {currentStepName === "heroRecap" && (
           <StepRecap
             image={recapAssets?.hero}
-            title="Bulbul is faster than typing"
+            title="Swaralipi is faster than typing"
             onNext={goNext}
           />
         )}
@@ -373,7 +394,7 @@ export default function OnboardingWizard({ config, updateConfig, onComplete, rec
           <StepRecap
             image={recapAssets?.accessibility}
             title="Accessibility"
-            blurb="Already turned on — lets Bulbul paste cleaned-up transcripts into any text field."
+            blurb="Already turned on — lets Swaralipi paste cleaned-up transcripts into any text field."
             onBack={goBack}
             onNext={goNext}
           />
@@ -584,8 +605,8 @@ function StepWelcome({ config, updateConfig, onNext, onSkipToKeyboard }) {
 
   return (
     <div className="onb-page-inner onb-welcome">
-      <img src={bulbulMark} alt="" className="onb-hero-mark" aria-hidden />
-      <h1>Welcome to Bulbul</h1>
+      <img src={swaralipiMark} alt="" className="onb-hero-mark" aria-hidden />
+      <h1>Welcome to Swaralipi</h1>
       <p className="onb-lead">
         {IS_ANDROID
           ? "Fast, private voice typing directly from your keyboard."
@@ -821,7 +842,7 @@ function StepWelcome({ config, updateConfig, onNext, onSkipToKeyboard }) {
           <div className="onb-value-grid">
             <div className="onb-value">
               <div className="onb-value-title">Your key, your audio</div>
-              <p>Bulbul talks to Groq using your own API key. Nothing is logged on any intermediary servers.</p>
+              <p>Swaralipi talks to Groq using your own API key. Nothing is logged on any intermediary servers.</p>
             </div>
             <div className="onb-value">
               <div className="onb-value-title">Free and open source</div>
@@ -896,7 +917,7 @@ function StepName({ config, updateConfig, onBack, onNext }) {
       <div className="onb-value-grid onb-value-grid-compact">
         <div className="onb-value">
           <div className="onb-value-title">Your key, your audio</div>
-          <p>Bulbul talks to Groq using your own API key. Nothing is logged on our servers — there are no servers.</p>
+          <p>Swaralipi talks to Groq using your own API key. Nothing is logged on our servers — there are no servers.</p>
         </div>
         <div className="onb-value">
           <div className="onb-value-title">Free and open source</div>
@@ -967,7 +988,7 @@ function StepRecap({ image, title, blurb, onBack, onNext }) {
   );
 }
 
-// Mac-only permissions gate. Bulbul needs Microphone (to capture audio
+// Mac-only permissions gate. Swaralipi needs Microphone (to capture audio
 // from your dictation hotkey) and Accessibility (to inject text into
 // other apps and read which app is focused). macOS exposes both behind
 // the same Privacy & Security pane in System Settings.
@@ -988,7 +1009,7 @@ function StepPermissions({ onBack, onNext, recovery = false }) {
   // Persisted in localStorage so it survives the relaunch; cleared once AX
   // finally reads granted.
   const [relaunchTried, setRelaunchTried] = useState(
-    () => recovery || localStorage.getItem("bulbul_ax_relaunched") === "1",
+    () => recovery || localStorage.getItem("swaralipi_ax_relaunched") === "1",
   );
 
   useEffect(() => {
@@ -1005,7 +1026,7 @@ function StepPermissions({ onBack, onNext, recovery = false }) {
           if (ax) {
             // Grant finally landed — clear the Case-2 relaunch flag so a
             // later not-granted state starts fresh at "Quit & Relaunch".
-            localStorage.removeItem("bulbul_ax_relaunched");
+            localStorage.removeItem("swaralipi_ax_relaunched");
             setRelaunchTried(false);
           }
         }
@@ -1023,19 +1044,19 @@ function StepPermissions({ onBack, onNext, recovery = false }) {
   }, []);
 
   // Trigger the macOS mic-permission prompt once on step entry.
-  // macOS only adds Bulbul to the Microphone TCC list (visible in
+  // macOS only adds Swaralipi to the Microphone TCC list (visible in
   // System Settings → Privacy → Microphone) AFTER an app has actually
   // called AVCaptureDevice.requestAccess. Without this, the Settings
-  // pane opens but shows no Bulbul row to toggle. Idempotent — calling
+  // pane opens but shows no Swaralipi row to toggle. Idempotent — calling
   // it after the user has already responded is a no-op.
   //
   // Same reasoning drives prime_accessibility_mac: enigo's Enigo::new
   // internally calls AXIsProcessTrustedWithOptions({prompt: true})
-  // which registers Bulbul with the Accessibility TCC list AND pops
-  // the native "Bulbul wants Accessibility" system dialog. Without
+  // which registers Swaralipi with the Accessibility TCC list AND pops
+  // the native "Swaralipi wants Accessibility" system dialog. Without
   // this priming call, the user opens Settings → Accessibility and
-  // finds no Bulbul row — they'd have to click `+` and browse to
-  // Bulbul.app themselves. Priming makes the toggle appear where
+  // finds no Swaralipi row — they'd have to click `+` and browse to
+  // Swaralipi.app themselves. Priming makes the toggle appear where
   // they're already looking. If AX is already granted, the call
   // succeeds silently and doesn't re-prompt.
   useEffect(() => {
@@ -1056,7 +1077,7 @@ function StepPermissions({ onBack, onNext, recovery = false }) {
     // capabilities only allow http/https and silently reject the rest.
     //
     // Before opening the pane for "microphone" specifically, request
-    // access again to guarantee Bulbul is in the TCC list — covers
+    // access again to guarantee Swaralipi is in the TCC list — covers
     // the edge case where the user reached this step without the
     // initial useEffect having completed (rare, but cheap to defend).
     if (pane === "microphone") {
@@ -1078,7 +1099,7 @@ function StepPermissions({ onBack, onNext, recovery = false }) {
     // Mark that we tried a relaunch, so if AX is still false when we come
     // back we can offer the Case-2 reset instead. localStorage survives
     // the restart (same webview data dir).
-    localStorage.setItem("bulbul_ax_relaunched", "1");
+    localStorage.setItem("swaralipi_ax_relaunched", "1");
     invoke("relaunch_app").catch(() => {});
   }
 
@@ -1091,7 +1112,7 @@ function StepPermissions({ onBack, onNext, recovery = false }) {
     }
     // Fresh slate: clear the flag so the card returns to the normal
     // grant → relaunch flow for the newly-reset permission.
-    localStorage.removeItem("bulbul_ax_relaunched");
+    localStorage.removeItem("swaralipi_ax_relaunched");
     setRelaunchTried(false);
   }
 
@@ -1106,7 +1127,7 @@ function StepPermissions({ onBack, onNext, recovery = false }) {
       case "granted":
         return "Detected — ready to go.";
       case "denied":
-        return "Microphone access is currently denied. Toggle Bulbul on in System Settings.";
+        return "Microphone access is currently denied. Toggle Swaralipi on in System Settings.";
       case "restricted":
         return "Microphone access restricted by a system policy.";
       default:
@@ -1120,8 +1141,8 @@ function StepPermissions({ onBack, onNext, recovery = false }) {
         <h2>{recovery ? "Refresh macOS Accessibility" : "Grant macOS permissions"}</h2>
         <p className="onb-sub">
           {recovery
-            ? "Bulbul cannot use Accessibility in this version, even if macOS still shows it as enabled after an update. Refresh the permission so Bulbul can type into other apps again."
-            : "Bulbul needs two macOS permissions to capture audio and inject text into other apps. Both grant via System Settings → Privacy &amp; Security."}
+            ? "Swaralipi cannot use Accessibility in this version, even if macOS still shows it as enabled after an update. Refresh the permission so Swaralipi can type into other apps again."
+            : "Swaralipi needs two macOS permissions to capture audio and inject text into other apps. Both grant via System Settings → Privacy &amp; Security."}
         </p>
       </header>
 
@@ -1152,7 +1173,7 @@ function StepPermissions({ onBack, onNext, recovery = false }) {
             <h2>Accessibility</h2>
           </header>
           <p className="muted small">
-            Lets Bulbul inject text into other apps and detect which app you're dictating into. Without this, paste-after-dictation does nothing.
+            Lets Swaralipi inject text into other apps and detect which app you're dictating into. Without this, paste-after-dictation does nothing.
           </p>
           <div className="onb-perm-actions">
             <button className="onb-btn" onClick={() => openSettings("accessibility")}>
@@ -1162,7 +1183,7 @@ function StepPermissions({ onBack, onNext, recovery = false }) {
               <button
                 className="onb-btn ghost"
                 onClick={doRelaunch}
-                title="macOS sometimes won't notice the new permission until Bulbul restarts"
+                title="macOS sometimes won't notice the new permission until Swaralipi restarts"
               >
                 Quit &amp; Relaunch
               </button>
@@ -1182,9 +1203,9 @@ function StepPermissions({ onBack, onNext, recovery = false }) {
               ? "Detected — ready to go."
               : relaunchTried
                 ? recovery
-                  ? "macOS can show Bulbul as enabled while this updated build is not trusted. Click Refresh Accessibility permission, approve Bulbul when macOS asks again, then Quit & Relaunch if the check mark does not appear."
-                  : "Still not detected after a relaunch — this usually means a stale permission left by a previous install. Click Reset permission to clear it, then toggle Bulbul on when the dialog reappears and relaunch once more."
-                : "macOS just popped a system dialog asking to grant Accessibility. Click Open System Settings in it, toggle Bulbul on, then come back. If the check mark doesn't appear within a few seconds, click Quit & Relaunch — macOS sometimes needs Bulbul to restart before the new permission takes effect."}
+                  ? "macOS can show Swaralipi as enabled while this updated build is not trusted. Click Refresh Accessibility permission, approve Swaralipi when macOS asks again, then Quit & Relaunch if the check mark does not appear."
+                  : "Still not detected after a relaunch — this usually means a stale permission left by a previous install. Click Reset permission to clear it, then toggle Swaralipi on when the dialog reappears and relaunch once more."
+                : "macOS just popped a system dialog asking to grant Accessibility. Click Open System Settings in it, toggle Swaralipi on, then come back. If the check mark doesn't appear within a few seconds, click Quit & Relaunch — macOS sometimes needs Swaralipi to restart before the new permission takes effect."}
           </p>
         </article>
       </div>
@@ -1196,7 +1217,7 @@ function StepPermissions({ onBack, onNext, recovery = false }) {
           </button>
         )}
         <button className="onb-btn primary" onClick={onNext} disabled={!ready}>
-          {recovery ? "Continue to Bulbul →" : "Continue →"}
+          {recovery ? "Continue to Swaralipi →" : "Continue →"}
         </button>
       </div>
     </div>
@@ -1266,7 +1287,7 @@ function StepApiKey({ config, updateConfig, onBack, onNext }) {
         <header className="onb-step-head">
           <h2>AI API Keys</h2>
           <p className="onb-sub">
-            Bulbul uses free API keys for ultra-fast transcription (Groq) and intelligent cleanup (Gemini).
+            Swaralipi uses free API keys for ultra-fast transcription (Groq) and intelligent cleanup (Gemini).
           </p>
         </header>
 
@@ -1480,7 +1501,7 @@ function StepLanguage({ config, updateConfig, onBack, onNext }) {
         <>
           <header className="onb-step-head onb-step-head-android">
             <h2>What language do you dictate in?</h2>
-            <p className="onb-sub">Mixing English in is fine — Bulbul handles that either way.</p>
+            <p className="onb-sub">Mixing English in is fine — Swaralipi handles that either way.</p>
           </header>
           <div className="onb-hero-frame onb-hero-frame-plain">
             <img src={onboardLanguage} alt="" className="onb-hero-image" aria-hidden />
@@ -1490,7 +1511,7 @@ function StepLanguage({ config, updateConfig, onBack, onNext }) {
         <header className="onb-step-head">
           <h2>What language do you dictate in?</h2>
           <p className="onb-sub">
-            Pick the one you use most. Mixing English in is fine — Bulbul handles that for any choice.
+            Pick the one you use most. Mixing English in is fine — Swaralipi handles that for any choice.
           </p>
         </header>
       )}
@@ -1550,9 +1571,9 @@ function StepKeyboard({ onBack, onNext }) {
   return (
     <div className="onb-page-inner">
       <header className="onb-step-head">
-        <h2>Set up Bulbul Keyboard</h2>
+        <h2>Set up Swaralipi Keyboard</h2>
         <p className="onb-sub">
-          Bulbul is a voice-powered system keyboard. Dictate into any app with one tap.
+          Swaralipi is a voice-powered system keyboard. Dictate into any app with one tap.
         </p>
       </header>
 
@@ -1560,10 +1581,10 @@ function StepKeyboard({ onBack, onNext }) {
         <article className={`onb-perm-card ${openedSettings ? "granted" : ""}`}>
           <header className="onb-perm-head">
             <span className="onb-perm-status" aria-hidden>{openedSettings ? "✓" : "1"}</span>
-            <h2>1. Enable Bulbul Keyboard</h2>
+            <h2>1. Enable Swaralipi Keyboard</h2>
           </header>
           <p className="muted small">
-            Open Android settings and turn ON Bulbul under "Manage on-screen keyboards".
+            Open Android settings and turn ON Swaralipi under "Manage on-screen keyboards".
           </p>
           <div className="onb-perm-actions">
             <button
@@ -1581,16 +1602,16 @@ function StepKeyboard({ onBack, onNext }) {
               Open Keyboard Settings ↗
             </button>
           </div>
-          {openedSettings && <p className="onb-perm-confirm muted small">Settings opened. Toggle Bulbul on.</p>}
+          {openedSettings && <p className="onb-perm-confirm muted small">Settings opened. Toggle Swaralipi on.</p>}
         </article>
 
         <article className={`onb-perm-card ${openedPicker ? "granted" : ""}`}>
           <header className="onb-perm-head">
             <span className="onb-perm-status" aria-hidden>{openedPicker ? "✓" : "2"}</span>
-            <h2>2. Switch to Bulbul</h2>
+            <h2>2. Switch to Swaralipi</h2>
           </header>
           <p className="muted small">
-            Select Bulbul as your active keyboard so you can start dictating anywhere.
+            Select Swaralipi as your active keyboard so you can start dictating anywhere.
           </p>
           <div className="onb-perm-actions">
             <button
@@ -1608,7 +1629,7 @@ function StepKeyboard({ onBack, onNext }) {
               Choose Input Method ↗
             </button>
           </div>
-          {openedPicker && <p className="onb-perm-confirm muted small">Picker opened. Select Bulbul.</p>}
+          {openedPicker && <p className="onb-perm-confirm muted small">Picker opened. Select Swaralipi.</p>}
         </article>
       </div>
 
@@ -1741,7 +1762,7 @@ function StepOverlayAdjuster({ config, updateConfig, onBack, onNext }) {
           className="onb-pill-demo"
           style={{ width: `${size}px`, height: `${size}px`, opacity: opacityPct / 100 }}
         >
-          <img src={bulbulMark} alt="" />
+          <img src={swaralipiMark} alt="" />
         </div>
       </div>
 
@@ -1834,7 +1855,7 @@ const DICTATE_PROMPTS = {
 // Android only: a rehearsal of dictating that follows the REAL bubble's
 // own mechanism, not an approximation of it — same gesture (a single tap
 // starts recording, a second tap stops it; see onBubbleTap in
-// BulbulForegroundService.kt, the bubble's default interaction) and real
+// SwaralipiForegroundService.kt, the bubble's default interaction) and real
 // transcription (the webview captures actual mic audio via the Web Audio
 // API, encodes it to WAV itself, and ships it to Groq Whisper through the
 // same endpoint + model fallback chain GroqClient.kt uses — nothing here
@@ -1985,13 +2006,13 @@ function StepDictateTest({ onBack, onNext }) {
             onClick={handleTap}
             aria-label={phase === "listening" ? "Tap to stop and transcribe" : "Tap to start dictating"}
           >
-            <img src={bulbulMark} alt="" />
+            <img src={swaralipiMark} alt="" />
           </button>
         </div>
 
         <p className={`onb-dictate-prompt state-${phase}`}>{DICTATE_PROMPTS[phase]}</p>
 
-        {/* Where the text actually lands — mirrors the real thing: Bulbul
+        {/* Where the text actually lands — mirrors the real thing: Swaralipi
             doesn't show its own transcript anywhere, it types straight
             into whatever field you were already in. */}
         <div className={`onb-dictate-field state-${phase}`}>
@@ -2035,11 +2056,11 @@ function StepHotkey({ config, updateConfig, onBack, onNext }) {
   // down inside the wizard window. We track this purely so we can light
   // up the visual keycaps one-by-one as the user assembles the chord —
   // the actual hotkey firing is still done by the OS-level global shortcut
-  // (which surfaces via the bulbul-status event below), so partial state
+  // (which surfaces via the swaralipi-status event below), so partial state
   // never triggers a dictation.
   const [pressedKeys, setPressedKeys] = useState(() => new Set());
   // Visual state machine for the press-and-hold demo. Driven by the
-  // bulbul-status events the Rust orchestrator emits — same machinery
+  // swaralipi-status events the Rust orchestrator emits — same machinery
   // that drives the production overlay, so the wizard's feedback matches
   // the real app exactly.
   //   idle      → "Hold the keys to start" (default)
@@ -2057,9 +2078,9 @@ function StepHotkey({ config, updateConfig, onBack, onNext }) {
     ? (customCombo || config.hotkey)
     : selected.value;
 
-  // Deliver the dictation into the test box. During onboarding Bulbul's own
-  // window is focused, so the orchestrator detects Bulbul as the foreground
-  // app and routes the transcript as a `bulbul-focused-insert` event to the
+  // Deliver the dictation into the test box. During onboarding Swaralipi's own
+  // window is focused, so the orchestrator detects Swaralipi as the foreground
+  // app and routes the transcript as a `swaralipi-focused-insert` event to the
   // main window instead of OS-typing it into the focused field. Only
   // ScratchpadView listened for that, so on platforms with working
   // foreground detection (Linux/X11) the wizard's test box received nothing
@@ -2067,7 +2088,7 @@ function StepHotkey({ config, updateConfig, onBack, onNext }) {
   // mirroring ScratchpadView. On platforms/paths that OS-type into the
   // textarea instead, this event isn't emitted, so there's no double insert.
   useEffect(() => {
-    const un = listen("bulbul-focused-insert", (event) => {
+    const un = listen("swaralipi-focused-insert", (event) => {
       const text = String(event.payload || "");
       const el = textareaRef.current;
       if (!text || !el) return;
@@ -2089,7 +2110,7 @@ function StepHotkey({ config, updateConfig, onBack, onNext }) {
   // (intentional — chord hotkeys fire globally), so we can't rely on
   // browser keydown events.
   useEffect(() => {
-    const un = listen("bulbul-status", (e) => {
+    const un = listen("swaralipi-status", (e) => {
       const { state, message } = e.payload || {};
       if (state === "listening") {
         setHotkeyState("listening");
@@ -2172,7 +2193,7 @@ function StepHotkey({ config, updateConfig, onBack, onNext }) {
   }, []);
 
   // In-page hotkey fallback — a recent WebView2 update stopped delivering
-  // modifier-only chords (Ctrl+Win) to our global keyboard hook while Bulbul's
+  // modifier-only chords (Ctrl+Win) to our global keyboard hook while Swaralipi's
   // own window is focused, so the wizard's live test never fired. The shared
   // hook detects the chord in-page and drives the real dictation. It returns
   // whether that fallback actually fired — which only happens when the global
@@ -2304,7 +2325,7 @@ function StepHotkey({ config, updateConfig, onBack, onNext }) {
             software (antivirus, corporate, or anti-cheat) sometimes blocks
             modifier-only shortcuts like{" "}
             <code>{formatComboForDisplay("Ctrl+Win")}</code> — that's your machine,
-            not a Bulbul bug. If yours doesn't respond, pick{" "}
+            not a Swaralipi bug. If yours doesn't respond, pick{" "}
             <code>{formatComboForDisplay("Ctrl+Shift+Space")}</code>, which works
             everywhere.
           </p>
@@ -2411,8 +2432,8 @@ function StepHotkey({ config, updateConfig, onBack, onNext }) {
   );
 }
 
-// Mouse mode's own live-test step, mirroring StepHotkey's bulbul-status /
-// bulbul-focused-insert wiring (same event stream the production overlay
+// Mouse mode's own live-test step, mirroring StepHotkey's swaralipi-status /
+// swaralipi-focused-insert wiring (same event stream the production overlay
 // uses) but without any of the chord-assembly visuals — a click is a
 // single discrete action, not something to assemble key-by-key. Skippable:
 // mouse_mode defaults on regardless, so skipping just means the user
@@ -2430,7 +2451,7 @@ function StepMouseMode({ config, updateConfig, onBack, onNext }) {
   const [customPicked, setCustomPicked] = useState(mouseButton !== "middle");
 
   useEffect(() => {
-    const un = listen("bulbul-focused-insert", (event) => {
+    const un = listen("swaralipi-focused-insert", (event) => {
       const text = String(event.payload || "");
       const el = textareaRef.current;
       if (!text || !el) return;
@@ -2448,7 +2469,7 @@ function StepMouseMode({ config, updateConfig, onBack, onNext }) {
   }, []);
 
   useEffect(() => {
-    const un = listen("bulbul-status", (e) => {
+    const un = listen("swaralipi-status", (e) => {
       const { state, message } = e.payload || {};
       if (state === "listening") {
         setClickState("listening");
@@ -2655,10 +2676,10 @@ function StepDone({ onFinish, hotkey, telemetryEnabled, onToggleTelemetry }) {
       <h2>You're all set.</h2>
       <p className="onb-lead">
         {IS_ANDROID ? (
-          <>Open the Bulbul keyboard in any app — a chat, your notes, a browser — tap the mic on the ribbon, speak, and Bulbul types what you said.</>
+          <>Open the Swaralipi keyboard in any app — a chat, your notes, a browser — tap the mic on the ribbon, speak, and Swaralipi types what you said.</>
         ) : (
           <>Press <code>{formatComboForDisplay(hotkey)}</code> anywhere — in your browser, in Word, in a terminal — speak,
-          and Bulbul will type what you said.</>
+          and Swaralipi will type what you said.</>
         )}
       </p>
       <div className="onb-tour-grid">
@@ -2666,7 +2687,7 @@ function StepDone({ onFinish, hotkey, telemetryEnabled, onToggleTelemetry }) {
           <div className="onb-tour-title">Transform selections</div>
           <p>
             {IS_ANDROID
-              ? "Select text in any app and tap Bulbul in the popup toolbar to polish, formalize, or rephrase it in place."
+              ? "Select text in any app and tap Swaralipi in the popup toolbar to polish, formalize, or rephrase it in place."
               : <>Select text anywhere and press <code>{displayPart(IS_MAC ? "Win" : "Alt")} + 1…6</code> to polish, formalize, or rephrase it in place.</>}
           </p>
         </div>
@@ -2675,7 +2696,7 @@ function StepDone({ onFinish, hotkey, telemetryEnabled, onToggleTelemetry }) {
           <p>
             {IS_ANDROID
               ? "Add names, brands, and jargon to your Dictionary, and save frequent phrases as Snippets — both apply automatically."
-              : "Close the window to send Bulbul to the tray. Click the tray icon to bring it back."}
+              : "Close the window to send Swaralipi to the tray. Click the tray icon to bring it back."}
           </p>
         </div>
         <div className="onb-tour-card">
@@ -2700,13 +2721,13 @@ function StepDone({ onFinish, hotkey, telemetryEnabled, onToggleTelemetry }) {
         <span className="onb-telemetry-text">
           <strong>Anonymous usage stats are on.</strong>
           <span className="onb-muted small">
-            Bulbul is solo-built — counts and error categories help me know what to fix. Never your transcripts, audio, dictionary, or which app you're typing into. Flip this off if you'd rather not share — you can change it anytime in Settings → Privacy.
+            Swaralipi is solo-built — counts and error categories help me know what to fix. Never your transcripts, audio, dictionary, or which app you're typing into. Flip this off if you'd rather not share — you can change it anytime in Settings → Privacy.
           </span>
         </span>
       </label>
 
       <div className="onb-actions onb-actions-center">
-        <button className="onb-btn primary" onClick={onFinish}>Open Bulbul →</button>
+        <button className="onb-btn primary" onClick={onFinish}>Open Swaralipi →</button>
       </div>
     </div>
   );
@@ -2714,12 +2735,12 @@ function StepDone({ onFinish, hotkey, telemetryEnabled, onToggleTelemetry }) {
 
 /// Animated press-and-hold feedback for the wizard's hotkey test. Five
 /// visual states; each combines an icon, a primary line, and a coaching
-/// subline. Driven by the bulbul-status event stream (see the useEffect
+/// subline. Driven by the swaralipi-status event stream (see the useEffect
 /// in StepHotkey), so the UI mirrors what the production app does.
 ///
 /// While idle we ALSO look at requiredParts vs pressedKeys to coach the
 /// user through assembling the chord — e.g. "Now also hold Win" once
-/// they've pressed Ctrl. The bulbul-status "listening" event only fires
+/// they've pressed Ctrl. The swaralipi-status "listening" event only fires
 /// once the OS-level global shortcut completes; this partial state lives
 /// purely in the wizard.
 function HoldIndicator({ state, hotkey, errorMsg, requiredParts, pressedKeys }) {

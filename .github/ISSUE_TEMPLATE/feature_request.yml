@@ -7,7 +7,7 @@ body:
     attributes:
       value: |
         Before opening a feature request, consider posting in
-        [Discussions → Ideas](https://github.com/codedpool/bulbul/discussions/categories/ideas)
+        [Discussions → Ideas](https://github.com/jiadbinhanan/swaralipi/discussions/categories/ideas)
         first. That's the right place for early-stage shape-finding ("would
         this even be useful?", "is there a simpler version of this?"). Once
         the idea is concrete enough that someone could go build it, it
@@ -35,7 +35,7 @@ body:
     attributes:
       label: Proposed solution
       description: |
-        How would you like Bulbul to behave instead? Sketch the UX if it
+        How would you like Swaralipi to behave instead? Sketch the UX if it
         helps. Implementation details are optional — focus on what the user
         experiences.
       placeholder: |
@@ -57,7 +57,7 @@ body:
   - type: dropdown
     id: surface
     attributes:
-      label: What part of Bulbul would this touch?
+      label: What part of Swaralipi would this touch?
       multiple: true
       options:
         - "Dictation pipeline (recording / transcription / cleanup / injection)"
@@ -88,7 +88,7 @@ body:
     attributes:
       label: Checklist
       options:
-        - label: I've searched [existing issues](https://github.com/codedpool/bulbul/issues) and [Discussions](https://github.com/codedpool/bulbul/discussions), and this isn't a duplicate.
+        - label: I've searched [existing issues](https://github.com/jiadbinhanan/swaralipi/issues) and [Discussions](https://github.com/jiadbinhanan/swaralipi/discussions), and this isn't a duplicate.
           required: true
         - label: I understand this is a solo-maintained project and "no" or "not yet" is a reasonable answer.
           required: true

@@ -3,7 +3,7 @@ name: Linux dev build
 # Rolling pre-release for the v1.1.1 branch (desktop + Android
 # unified). Every push to v1.1.1 rebuilds + replaces the
 # `linux-dev` release with fresh .AppImage + .deb + .rpm assets. The user
-# installs via `curl -fsSL https://bulbultypes.xyz/install-dev.sh | sh`.
+# installs via `curl -fsSL https://raw.githubusercontent.com/jiadbinhanan/swaralipi/main/install-dev.sh | sh`.
 #
 # Sibling workflows macos-dev.yml, windows-dev.yml, and android-dev.yml
 # cover the other targets of the same branch. When v1.1.1 ships to main,
@@ -81,14 +81,14 @@ jobs:
           TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
         with:
           tagName: linux-dev
-          releaseName: 'Bulbul Linux dev build'
+          releaseName: 'Swaralipi Linux dev build'
           releaseBody: |
             Rolling Linux dev build from the `v1.1-port` branch. **Not for general use** — the port is incomplete.
 
             ## Install (X11 or Wayland)
 
             ```sh
-            curl -fsSL https://bulbultypes.xyz/install-dev.sh | sh
+            curl -fsSL https://raw.githubusercontent.com/jiadbinhanan/swaralipi/main/install-dev.sh | sh
             ```
 
             On Ubuntu/Debian the script installs the `.deb` (which pulls the tray dependencies); elsewhere it falls back to the AppImage. Every artifact is minisign-verified before install, and the script prints Wayland/GNOME setup notes when they apply.

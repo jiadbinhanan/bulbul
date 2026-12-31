@@ -3,7 +3,7 @@
 
 //! Minimal UI Automation reader used by the correction-memory watcher.
 //!
-//! After Bulbul pastes text into the focused field, we want to read that
+//! After Swaralipi pastes text into the focused field, we want to read that
 //! field back a few seconds later to see whether the user edited what we
 //! injected. UIA is the only cross-app way to read another process's text
 //! content, but its coverage is uneven: classic Win32 edits and most native

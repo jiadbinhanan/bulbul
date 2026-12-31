@@ -1,18 +1,18 @@
 # SPDX-License-Identifier: GPL-3.0-only
 # Copyright (c) 2026 Romanch Roshan Singh
 
-# Bulbul installer
-# Usage:  irm https://bulbultypes.xyz/install.ps1 | iex
+# Swaralipi installer
+# Usage:  irm https://raw.githubusercontent.com/jiadbinhanan/swaralipi/main/install.ps1 | iex
 #
-# Downloads the latest Bulbul release from GitHub, verifies its minisign
+# Downloads the latest Swaralipi release from GitHub, verifies its minisign
 # signature against the public key baked in below, and installs passively.
-# No clicks required from the user. Bulbul's own onboarding wizard runs the
+# No clicks required from the user. Swaralipi's own onboarding wizard runs the
 # first time the app launches.
 
 $ErrorActionPreference = 'Stop'
 
 # --- Config ----------------------------------------------------------------
-$ManifestUrl  = 'https://github.com/codedpool/bulbul/releases/latest/download/latest.json'
+$ManifestUrl  = 'https://github.com/jiadbinhanan/swaralipi/releases/latest/download/latest.json'
 # Use the NSIS-specific key explicitly. `windows-x86_64` defaults to MSI in
 # Tauri's manifest, but we want the Setup.exe so /PASSIVE flag works directly.
 $Platform     = 'windows-x86_64-nsis'
@@ -21,11 +21,11 @@ $MinisignUrl  = 'https://github.com/jedisct1/minisign/releases/download/0.12/min
 
 # --- Pre-flight ------------------------------------------------------------
 if (-not [Environment]::Is64BitOperatingSystem) {
-    throw 'Bulbul requires 64-bit Windows.'
+    throw 'Swaralipi requires 64-bit Windows.'
 }
 
 Write-Host ''
-Write-Host '  Bulbul installer' -ForegroundColor Cyan
+Write-Host '  Swaralipi installer' -ForegroundColor Cyan
 Write-Host '  ----------------' -ForegroundColor DarkGray
 Write-Host ''
 
@@ -37,15 +37,15 @@ $dl       = $manifest.platforms.$Platform
 if (-not $dl) {
     throw "No build found for platform '$Platform' in the release manifest."
 }
-Write-Host "    Bulbul $version" -ForegroundColor Green
+Write-Host "    Swaralipi $version" -ForegroundColor Green
 
 # --- Workspace -------------------------------------------------------------
-$tempDir = Join-Path $env:TEMP "bulbul-install-$([guid]::NewGuid().Guid)"
+$tempDir = Join-Path $env:TEMP "swaralipi-install-$([guid]::NewGuid().Guid)"
 New-Item -ItemType Directory -Path $tempDir | Out-Null
 
 try {
-    $setupPath = Join-Path $tempDir 'BulbulSetup.exe'
-    $sigPath   = Join-Path $tempDir 'BulbulSetup.exe.minisig'
+    $setupPath = Join-Path $tempDir 'SwaralipiSetup.exe'
+    $sigPath   = Join-Path $tempDir 'SwaralipiSetup.exe.minisig'
 
     # --- Download installer + signature ------------------------------------
     Write-Host '  > Downloading installer...' -ForegroundColor Gray
@@ -84,7 +84,7 @@ try {
         throw "Installer exited with code $($proc.ExitCode)."
     }
 
-    # --- Launch Bulbul -----------------------------------------------------
+    # --- Launch Swaralipi -----------------------------------------------------
     # Find the freshly-installed shortcut or exe so the user lands in
     # the onboarding wizard immediately. Falls back silently if nothing
     # is found — Start menu still works.
@@ -93,16 +93,17 @@ try {
         "$env:APPDATA\Microsoft\Windows\Start Menu\Programs",
         "$env:PROGRAMDATA\Microsoft\Windows\Start Menu\Programs"
     ) | Where-Object { Test-Path $_ }
-    $shortcut = Get-ChildItem -Path $startMenus -Recurse -Filter 'Bulbul.lnk' -ErrorAction SilentlyContinue |
+    $shortcut = Get-ChildItem -Path $startMenus -Recurse -Filter 'Swaralipi.lnk' -ErrorAction SilentlyContinue |
                 Select-Object -First 1 -ExpandProperty FullName
     if ($shortcut) {
         Start-Process -FilePath $shortcut
         $launched = $true
     } else {
         $exeCandidates = @(
-            "$env:LOCALAPPDATA\Programs\Bulbul\Bulbul.exe",
-            "$env:PROGRAMFILES\Bulbul\Bulbul.exe",
-            "${env:PROGRAMFILES(X86)}\Bulbul\Bulbul.exe"
+            "$env:LOCALAPPDATA\Swaralipi\swaralipi.exe",
+            "$env:LOCALAPPDATA\Programs\Swaralipi\swaralipi.exe",
+            "$env:PROGRAMFILES\Swaralipi\swaralipi.exe",
+            "${env:PROGRAMFILES(X86)}\Swaralipi\swaralipi.exe"
         )
         $exe = $exeCandidates | Where-Object { Test-Path $_ } | Select-Object -First 1
         if ($exe) {
@@ -112,9 +113,9 @@ try {
     }
 
     Write-Host ''
-    Write-Host "  Bulbul $version installed." -ForegroundColor Green
+    Write-Host "  Swaralipi $version installed." -ForegroundColor Green
     if ($launched) {
-        Write-Host '  Opening Bulbul...' -ForegroundColor Gray
+        Write-Host '  Opening Swaralipi...' -ForegroundColor Gray
     } else {
         Write-Host '  Look for it in your Start menu.' -ForegroundColor Gray
     }
@@ -126,26 +127,26 @@ catch {
         $msg -match 'Operation did not complete successfully') {
         # Windows Defender heuristics (e.g. Trojan:Win32/Bearfoos.A!ml — an
         # `!ml` machine-learning verdict, not a signature match) sometimes flag
-        # Bulbul as a false positive: it uses a global hotkey + keystroke
+        # Swaralipi as a false positive: it uses a global hotkey + keystroke
         # injection to type dictated text into other apps, which on an unsigned
         # binary can look like a keylogger. Replace the raw PowerShell stack
         # trace with a clear, actionable explanation so a blocked user knows
-        # it's a false positive and how to recover — not that Bulbul is malware.
+        # it's a false positive and how to recover — not that Swaralipi is malware.
         Write-Host ''
-        Write-Host '  Windows Defender blocked Bulbul - this is a FALSE POSITIVE.' -ForegroundColor Yellow
+        Write-Host '  Windows Defender blocked Swaralipi - this is a FALSE POSITIVE.' -ForegroundColor Yellow
         Write-Host '  ----------------------------------------------------------' -ForegroundColor DarkGray
         Write-Host ''
-        Write-Host '  Bulbul is not malware. It types your dictated text into other apps' -ForegroundColor Gray
+        Write-Host '  Swaralipi is not malware. It types your dictated text into other apps' -ForegroundColor Gray
         Write-Host '  (a global hotkey + keystroke injection), and because it is not yet' -ForegroundColor Gray
         Write-Host "  code-signed, Defender's machine-learning heuristic can mistake that" -ForegroundColor Gray
         Write-Host '  for a keylogger. The full source is public and auditable at:' -ForegroundColor Gray
-        Write-Host '    https://github.com/codedpool/bulbul' -ForegroundColor Cyan
+        Write-Host '    https://github.com/jiadbinhanan/swaralipi' -ForegroundColor Cyan
         Write-Host ''
         Write-Host '  To install it:' -ForegroundColor Gray
         Write-Host '    1. Open Windows Security > Virus & threat protection >' -ForegroundColor Gray
-        Write-Host '       Protection history, find the Bulbul entry, and choose' -ForegroundColor Gray
+        Write-Host '       Protection history, find the Swaralipi entry, and choose' -ForegroundColor Gray
         Write-Host '       Actions > Restore (or "Allow on device").' -ForegroundColor Gray
-        Write-Host "    2. Add a folder exclusion for:  $env:LOCALAPPDATA\Bulbul" -ForegroundColor White
+        Write-Host "    2. Add a folder exclusion for:  $env:LOCALAPPDATA\Swaralipi" -ForegroundColor White
         Write-Host '       (Virus & threat protection > Manage settings > Exclusions).' -ForegroundColor Gray
         Write-Host '    3. Re-run this installer.' -ForegroundColor Gray
         Write-Host ''

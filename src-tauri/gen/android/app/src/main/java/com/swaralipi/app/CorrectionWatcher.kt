@@ -10,7 +10,7 @@
 // heuristics, same tunables, so "what counts as a correction" means the
 // same thing on both platforms. KEEP IN SYNC with correction.rs.
 //
-// Observation is event-driven, not polled: BulbulAccessibilityService turns
+// Observation is event-driven, not polled: SwaralipiAccessibilityService turns
 // on TYPE_VIEW_TEXT_CHANGED for the duration of one watch (applyTextWatch /
 // setTextWatchActive) and forwards each event here via onTextChanged. This
 // matters because a correction that's typed and then IMMEDIATELY submitted
@@ -23,10 +23,10 @@
 // arrived (some custom editors don't fire standard a11y text-changed
 // events). Deliberately short-lived either way: one watch per dictation,
 // capped at WATCH_MS, and the event subscription goes back off the moment
-// the watch ends — see BulbulAccessibilityService's header comment for why
+// the watch ends — see SwaralipiAccessibilityService's header comment for why
 // it isn't left on permanently.
 
-package com.bulbul.app
+package com.swaralipi.app
 
 import android.accessibilityservice.AccessibilityService
 import android.util.Log
@@ -34,7 +34,7 @@ import android.view.accessibility.AccessibilityNodeInfo
 import java.io.File
 
 object CorrectionWatcher {
-    private const val TAG = "BulbulCorrection"
+    private const val TAG = "SwaralipiCorrection"
     private const val CORRECTIONS_FILE = "corrections.json"
     private const val MAX_CORRECTIONS = 200
 
@@ -71,11 +71,11 @@ object CorrectionWatcher {
         if (text.isEmpty()) return
         val token = Any()
         activeToken = token
-        Thread({ runWatch(token, service, text, foregroundApp) }, "BulbulCorrectionWatch")
+        Thread({ runWatch(token, service, text, foregroundApp) }, "SwaralipiCorrectionWatch")
             .apply { isDaemon = true; start() }
     }
 
-    /// Called by BulbulAccessibilityService for every TYPE_VIEW_TEXT_CHANGED
+    /// Called by SwaralipiAccessibilityService for every TYPE_VIEW_TEXT_CHANGED
     /// event while a watch has the subscription turned on. [pkg] is the
     /// event's own source app, checked against the app this watch belongs
     /// to — a coarse filter (not exact-node identity, which would mean
@@ -140,13 +140,13 @@ object CorrectionWatcher {
         // a timer; the actual text comes from onTextChanged.
         watchedApp = app
         liveText = null
-        BulbulAccessibilityService.setTextWatchActive(true)
+        SwaralipiAccessibilityService.setTextWatchActive(true)
         try {
             val deadline = System.currentTimeMillis() + WATCH_MS
             while (System.currentTimeMillis() < deadline) {
                 Thread.sleep(APP_CHANGE_POLL_MS)
                 if (activeToken !== token) return
-                if (BulbulAccessibilityService.targetPackage != app) break
+                if (SwaralipiAccessibilityService.targetPackage != app) break
             }
             if (activeToken !== token) return
 
@@ -177,7 +177,7 @@ object CorrectionWatcher {
             // newer watch that replaced it (activeToken already points
             // elsewhere in that case).
             if (activeToken === token) {
-                BulbulAccessibilityService.setTextWatchActive(false)
+                SwaralipiAccessibilityService.setTextWatchActive(false)
                 liveText = null
                 watchedApp = null
             }
@@ -238,7 +238,7 @@ object CorrectionWatcher {
     // ---------------------------------------------------------------------
 
     /// Resolves a package id to its launcher-visible label ("com.whatsapp" ->
-    /// "WhatsApp"), same call BulbulForegroundService.friendlyAppName makes
+    /// "WhatsApp"), same call SwaralipiForegroundService.friendlyAppName makes
     /// for history.jsonl — duplicated here (rather than shared) since that
     /// one is private to a different class, and it's a single PackageManager
     /// call. Falls back to the raw package id if resolution fails, same as
@@ -259,11 +259,11 @@ object CorrectionWatcher {
         val cor = corrected.trim()
         if (inj.isEmpty() || cor.isEmpty() || inj == cor) return
         // Stored as the friendly label, matching history.jsonl's convention
-        // (BulbulForegroundService resolves before writing there too) — the
+        // (SwaralipiForegroundService resolves before writing there too) — the
         // UI shows this directly, it should never be a raw package id.
         val friendlyApp = friendlyAppName(context, app)
 
-        val file = File(BulbulConfig.dataDir(context), CORRECTIONS_FILE)
+        val file = File(SwaralipiConfig.dataDir(context), CORRECTIONS_FILE)
         val arr = try {
             if (file.exists()) org.json.JSONArray(file.readText()) else org.json.JSONArray()
         } catch (t: Throwable) {

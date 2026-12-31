@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-only
-// Copyright (c) 2026 Bulbul contributors
+// Copyright (c) 2026 Swaralipi contributors
 
-package com.bulbul.app
+package com.swaralipi.app
 
 import android.util.Base64
 import android.util.Log
@@ -15,7 +15,7 @@ import java.net.URL
 
 object GeminiClient {
 
-    private const val TAG = "BulbulGemini"
+    private const val TAG = "SwaralipiGemini"
     private const val ENDPOINT_BASE = "https://generativelanguage.googleapis.com/v1beta/models/gemini-3.5-transcribe:generateContent"
 
     /// Curated development & coding vocabulary for Banglish code-switching dictation.

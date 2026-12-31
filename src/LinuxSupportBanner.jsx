@@ -16,7 +16,7 @@ import { listen } from "@tauri-apps/api/event";
 // backend regression creating a new one) resurfaces the banner.
 // v2: guidance changed (portal-first paste, ydotool daemon detection) —
 // bumping the key resurfaces the banner for users who dismissed v1.
-const DISMISS_KEY = "bulbul-linux-banner-dismissed-v2";
+const DISMISS_KEY = "swaralipi-linux-banner-dismissed-v2";
 
 export default function LinuxSupportBanner() {
   const [info, setInfo] = useState(null);
@@ -89,7 +89,7 @@ export default function LinuxSupportBanner() {
           " For an instant hold-to-talk hotkey, install the .deb package (it reads the keyboard directly after one logout/login).",
         command: info.toggle_command,
         commandHint:
-          "Or bind this command to a shortcut in Settings → Keyboard → Custom Shortcuts — press once to start, again to stop. (It signals the running app instantly; don’t use “bulbul --toggle-dictation”, which is laggy.)",
+          "Or bind this command to a shortcut in Settings → Keyboard → Custom Shortcuts — press once to start, again to stop. (It signals the running app instantly; don’t use “swaralipi --toggle-dictation”, which is laggy.)",
       });
     }
 
@@ -116,7 +116,7 @@ export default function LinuxSupportBanner() {
   if (info.gnome && !info.sni_host_present) {
     issues.push({
       key: "tray",
-      text: "GNOME hides tray icons by default — install the “AppIndicator and KStatusNotifierItem” Shell extension to see Bulbul in the top bar. Dictation works either way.",
+      text: "GNOME hides tray icons by default — install the “AppIndicator and KStatusNotifierItem” Shell extension to see Swaralipi in the top bar. Dictation works either way.",
     });
   }
 

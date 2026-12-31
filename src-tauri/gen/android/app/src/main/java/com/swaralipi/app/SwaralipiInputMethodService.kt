@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-only
 // Copyright (c) 2026 Romanch Roshan Singh
 
-package com.bulbul.app
+package com.swaralipi.app
 
 import android.Manifest
 import android.content.ComponentCallbacks2
@@ -177,15 +177,15 @@ data class LastDictationInfo(
 
 /**
  * Advanced voice-first Android System Keyboard (IME) powered by Jetpack Compose
- * and the unified Bulbul Rust Core (Milestone 5 complete).
+ * and the unified Swaralipi Rust Core (Milestone 5 complete).
  */
-class BulbulInputMethodService : InputMethodService(),
+class SwaralipiInputMethodService : InputMethodService(),
     LifecycleOwner,
     ViewModelStoreOwner,
     SavedStateRegistryOwner {
 
     companion object {
-        private const val TAG = "BulbulIME"
+        private const val TAG = "SwaralipiIME"
     }
 
     private val lifecycleRegistry by lazy { LifecycleRegistry(this) }
@@ -235,21 +235,21 @@ class BulbulInputMethodService : InputMethodService(),
 
     override fun onCreate() {
         super.onCreate()
-        BulbulBridge.ensureInitialized(this)
+        SwaralipiBridge.ensureInitialized(this)
         savedStateRegistryController.performRestore(null)
         lifecycleRegistry.handleLifecycleEvent(Lifecycle.Event.ON_CREATE)
         recorder = AudioRecorder(this)
         syncConfigState()
         loadDataFromRust()
-        Log.i(TAG, "BulbulInputMethodService (Swaralipi UI) created")
+        Log.i(TAG, "SwaralipiInputMethodService (Swaralipi UI) created")
     }
 
     private fun syncConfigState() {
-        activeLanguage.value = BulbulConfig.language(this)
-        activeContextModeId.longValue = BulbulConfig.activeContextModeId(this)
-        activeSttProvider.value = BulbulConfig.sttProvider(this)
-        phase1ModeState.value = BulbulConfig.phase1Mode(this)
-        darkThemeState.value = BulbulConfig.keyboardDarkTheme(this)
+        activeLanguage.value = SwaralipiConfig.language(this)
+        activeContextModeId.longValue = SwaralipiConfig.activeContextModeId(this)
+        activeSttProvider.value = SwaralipiConfig.sttProvider(this)
+        phase1ModeState.value = SwaralipiConfig.phase1Mode(this)
+        darkThemeState.value = SwaralipiConfig.keyboardDarkTheme(this)
     }
 
     override fun onWindowShown() {
@@ -266,7 +266,7 @@ class BulbulInputMethodService : InputMethodService(),
         if (level >= ComponentCallbacks2.TRIM_MEMORY_RUNNING_LOW ||
             level >= ComponentCallbacks2.TRIM_MEMORY_BACKGROUND
         ) {
-            BulbulBridge.safeUnloadLocalModel()
+            SwaralipiBridge.safeUnloadLocalModel()
         }
     }
 
@@ -294,7 +294,7 @@ class BulbulInputMethodService : InputMethodService(),
         recorder = null
         lifecycleRegistry.handleLifecycleEvent(Lifecycle.Event.ON_DESTROY)
         mViewModelStore.clear()
-        Log.i(TAG, "BulbulInputMethodService destroyed")
+        Log.i(TAG, "SwaralipiInputMethodService destroyed")
     }
 
     override fun onUpdateSelection(
@@ -322,17 +322,17 @@ class BulbulInputMethodService : InputMethodService(),
     private fun loadDataFromRust() {
         serviceScope.launch(Dispatchers.IO) {
             try {
-                val modes = BulbulBridge.fetchContextModes()
+                val modes = SwaralipiBridge.fetchContextModes()
                 if (modes.isNotEmpty()) {
                     withContext(Dispatchers.Main) {
                         contextModesState.value = modes
                     }
                 }
-                val vocabs = BulbulBridge.fetchVocabularyProfiles()
+                val vocabs = SwaralipiBridge.fetchVocabularyProfiles()
                 withContext(Dispatchers.Main) {
                     vocabProfilesState.value = vocabs
                 }
-                val recs = BulbulBridge.fetchRecentRecordings(20)
+                val recs = SwaralipiBridge.fetchRecentRecordings(20)
                 withContext(Dispatchers.Main) {
                     recentRecordingsState.value = recs
                 }
@@ -350,14 +350,14 @@ class BulbulInputMethodService : InputMethodService(),
         }
 
         return ComposeView(this).apply {
-            setViewTreeLifecycleOwner(this@BulbulInputMethodService)
-            setViewTreeViewModelStoreOwner(this@BulbulInputMethodService)
-            setViewTreeSavedStateRegistryOwner(this@BulbulInputMethodService)
+            setViewTreeLifecycleOwner(this@SwaralipiInputMethodService)
+            setViewTreeViewModelStoreOwner(this@SwaralipiInputMethodService)
+            setViewTreeSavedStateRegistryOwner(this@SwaralipiInputMethodService)
 
             setContent {
                 val isDark = darkThemeState.value
-                BulbulKeyboardTheme(dark = isDark) {
-                    BulbulKeyboardScreen(
+                SwaralipiKeyboardTheme(dark = isDark) {
+                    SwaralipiKeyboardScreen(
                         darkTheme = isDark,
                         state = keyboardState.value,
                         deckMode = deckModeState.value,
@@ -381,14 +381,14 @@ class BulbulInputMethodService : InputMethodService(),
                         onToggleTheme = {
                             val next = !darkThemeState.value
                             darkThemeState.value = next
-                            BulbulConfig.setKeyboardDarkTheme(this@BulbulInputMethodService, next)
+                            SwaralipiConfig.setKeyboardDarkTheme(this@SwaralipiInputMethodService, next)
                         },
                         onCopyPreview = {
                             val txt = livePreviewState.value.ifBlank { lastDictationState.value?.currentActiveText.orEmpty() }
                             if (txt.isNotBlank()) {
                                 val cm = getSystemService(Context.CLIPBOARD_SERVICE) as? android.content.ClipboardManager
                                 cm?.setPrimaryClip(android.content.ClipData.newPlainText("Swaralipi", txt))
-                                Toast.makeText(this@BulbulInputMethodService, "Copied!", Toast.LENGTH_SHORT).show()
+                                Toast.makeText(this@SwaralipiInputMethodService, "Copied!", Toast.LENGTH_SHORT).show()
                             }
                         },
                         onResetPreview = {
@@ -407,28 +407,28 @@ class BulbulInputMethodService : InputMethodService(),
                         },
                         onContextModeSelected = { modeId ->
                             activeContextModeId.longValue = modeId
-                            BulbulConfig.setActiveContextModeId(this@BulbulInputMethodService, modeId)
+                            SwaralipiConfig.setActiveContextModeId(this@SwaralipiInputMethodService, modeId)
                         },
                         onLanguageSelected = { lang ->
                             activeLanguage.value = lang
-                            BulbulConfig.setLanguage(this@BulbulInputMethodService, lang)
+                            SwaralipiConfig.setLanguage(this@SwaralipiInputMethodService, lang)
                         },
                         onSttProviderSelected = { provider ->
                             if (provider != "cloud") {
                                 serviceScope.launch(Dispatchers.IO) {
-                                    val installed = BulbulBridge.isLocalModelInstalled("bn")
+                                    val installed = SwaralipiBridge.isLocalModelInstalled("bn")
                                     withContext(Dispatchers.Main) {
                                         if (installed) {
                                             activeSttProvider.value = provider
-                                            BulbulConfig.setSttProvider(this@BulbulInputMethodService, provider)
+                                            SwaralipiConfig.setSttProvider(this@SwaralipiInputMethodService, provider)
                                             serviceScope.launch(Dispatchers.IO) {
-                                                BulbulBridge.safePrewarmLocalModel("bn")
+                                                SwaralipiBridge.safePrewarmLocalModel("bn")
                                             }
                                         } else {
                                             activeSttProvider.value = "cloud"
-                                            BulbulConfig.setSttProvider(this@BulbulInputMethodService, "cloud")
+                                            SwaralipiConfig.setSttProvider(this@SwaralipiInputMethodService, "cloud")
                                             Toast.makeText(
-                                                this@BulbulInputMethodService,
+                                                this@SwaralipiInputMethodService,
                                                 "Download Bengali TinyASR model in app Settings → Local Models first.",
                                                 Toast.LENGTH_SHORT
                                             ).show()
@@ -437,16 +437,16 @@ class BulbulInputMethodService : InputMethodService(),
                                 }
                             } else {
                                 activeSttProvider.value = "cloud"
-                                BulbulConfig.setSttProvider(this@BulbulInputMethodService, "cloud")
+                                SwaralipiConfig.setSttProvider(this@SwaralipiInputMethodService, "cloud")
                                 serviceScope.launch(Dispatchers.IO) {
-                                    BulbulBridge.safeUnloadLocalModel()
+                                    SwaralipiBridge.safeUnloadLocalModel()
                                 }
                             }
                         },
                         onPhase1ModeToggle = {
                             val next = if (phase1ModeState.value == "smart") "verbatim" else "smart"
                             phase1ModeState.value = next
-                            BulbulConfig.setPhase1Mode(this@BulbulInputMethodService, next)
+                            SwaralipiConfig.setPhase1Mode(this@SwaralipiInputMethodService, next)
                         },
                         onVocabToggle = {
                             vocabEnabledState.value = !vocabEnabledState.value
@@ -526,16 +526,16 @@ class BulbulInputMethodService : InputMethodService(),
         val r = recorder ?: return
         val effStt = effectiveSttProvider()
         val isLocal = effStt == "tinyasr" || effStt == "tinyasr_hybrid"
-        val wantLive = isLocal && BulbulConfig.androidLiveTyping(this) && selectedTextState.value.isBlank()
+        val wantLive = isLocal && SwaralipiConfig.androidLiveTyping(this) && selectedTextState.value.isBlank()
 
         if (isLocal) {
             serviceScope.launch(Dispatchers.IO) {
-                val installed = BulbulBridge.isLocalModelInstalled("bn")
+                val installed = SwaralipiBridge.isLocalModelInstalled("bn")
                 withContext(Dispatchers.Main) {
                     if (!installed) {
                         statusMessage.value = "TinyASR bn model not installed"
                         Toast.makeText(
-                            this@BulbulInputMethodService,
+                            this@SwaralipiInputMethodService,
                             "TinyASR বাংলা মডেল ডাউনলোড করা নেই — Settings → Local Models থেকে ডাউনলোড করুন।",
                             Toast.LENGTH_LONG
                         ).show()
@@ -562,13 +562,13 @@ class BulbulInputMethodService : InputMethodService(),
             liveStreamingActive = true
             chunkCallback = { bytes -> channel.trySend(bytes) }
             liveWorkerJob = serviceScope.launch(Dispatchers.IO) {
-                val ok = BulbulBridge.safeStartLiveLocalSession(lang, emptyList())
+                val ok = SwaralipiBridge.safeStartLiveLocalSession(lang, emptyList())
                 if (!ok) {
                     liveStreamingActive = false
                     return@launch
                 }
                 for (chunk in channel) {
-                    val preview = BulbulBridge.safePushLiveAudioChunk(chunk, AudioRecorder.SAMPLE_RATE_HZ)
+                    val preview = SwaralipiBridge.safePushLiveAudioChunk(chunk, AudioRecorder.SAMPLE_RATE_HZ)
                     if (preview.isNotBlank()) {
                         withContext(Dispatchers.Main) {
                             livePreviewState.value = preview
@@ -649,7 +649,7 @@ class BulbulInputMethodService : InputMethodService(),
             "cerebras" -> {
                 p2Enabled = true
                 p2Prov = "cerebras"
-                p2Model = BulbulConfig.cerebrasModel(this)
+                p2Model = SwaralipiConfig.cerebrasModel(this)
             }
             else -> {}
         }
@@ -667,7 +667,7 @@ class BulbulInputMethodService : InputMethodService(),
                 ch?.close()
                 withContext(Dispatchers.IO) {
                     worker?.join()
-                    preTranscribed = BulbulBridge.safeFinishLiveLocalSession()
+                    preTranscribed = SwaralipiBridge.safeFinishLiveLocalSession()
                 }
             }
 
@@ -696,7 +696,7 @@ class BulbulInputMethodService : InputMethodService(),
 
             val resJson = withContext(Dispatchers.IO) {
                 try {
-                    BulbulBridge.processVoiceAudioWithOptions(
+                    SwaralipiBridge.processVoiceAudioWithOptions(
                         pcm ?: ByteArray(0),
                         AudioRecorder.SAMPLE_RATE_HZ,
                         options.toJson()
@@ -733,7 +733,7 @@ class BulbulInputMethodService : InputMethodService(),
                 currentInputConnection?.finishComposingText()
                 val errMsg = result.error.ifBlank { "No speech detected (or check API keys)" }
                 statusMessage.value = errMsg
-                Toast.makeText(this@BulbulInputMethodService, "Swaralipi: $errMsg", Toast.LENGTH_LONG).show()
+                Toast.makeText(this@SwaralipiInputMethodService, "Swaralipi: $errMsg", Toast.LENGTH_LONG).show()
             }
 
             keyboardState.value = VoiceKeyboardState.IDLE
@@ -751,7 +751,7 @@ class BulbulInputMethodService : InputMethodService(),
         serviceScope.launch {
             val transformed = withContext(Dispatchers.IO) {
                 try {
-                    BulbulBridge.transformSelectedText(selected, action, null)
+                    SwaralipiBridge.transformSelectedText(selected, action, null)
                 } catch (t: Throwable) {
                     Log.e(TAG, "transformSelectedText failed", t)
                     selected
@@ -813,7 +813,7 @@ class BulbulInputMethodService : InputMethodService(),
         serviceScope.launch {
             val newText = withContext(Dispatchers.IO) {
                 try {
-                    BulbulBridge.rerunPhase2(
+                    SwaralipiBridge.rerunPhase2(
                         last.recordingId,
                         last.transcriptionTryId,
                         modeId,
@@ -904,7 +904,7 @@ class BulbulInputMethodService : InputMethodService(),
         if (liveStreamingActive) {
             liveStreamingActive = false
             serviceScope.launch(Dispatchers.IO) {
-                BulbulBridge.safeCancelLiveLocalSession()
+                SwaralipiBridge.safeCancelLiveLocalSession()
             }
             currentInputConnection?.finishComposingText()
         }
@@ -1035,7 +1035,7 @@ private val LightSwaralipi = SwaralipiPalette(
 )
 
 @Composable
-fun BulbulKeyboardTheme(dark: Boolean = true, content: @Composable () -> Unit) {
+fun SwaralipiKeyboardTheme(dark: Boolean = true, content: @Composable () -> Unit) {
     val p = if (dark) DarkSwaralipi else LightSwaralipi
     val colorScheme = if (dark) {
         darkColorScheme(
@@ -1071,7 +1071,7 @@ fun BulbulKeyboardTheme(dark: Boolean = true, content: @Composable () -> Unit) {
 }
 
 @Composable
-fun BulbulKeyboardScreen(
+fun SwaralipiKeyboardScreen(
     darkTheme: Boolean,
     state: VoiceKeyboardState,
     deckMode: DeckMode,

@@ -9,7 +9,8 @@ import { listen } from "@tauri-apps/api/event";
 // The resolved concrete theme ("dark" | "light") is written to
 // <html data-theme="…">, which theme.css keys off of.
 
-const STORAGE_KEY = "bulbul-theme";
+const STORAGE_KEY = "swaralipi-theme";
+const LEGACY_STORAGE_KEY = "bulbul-theme";
 const ANIM_CLASS = "theme-anim";
 const ANIM_MS = 480;
 const mq = window.matchMedia("(prefers-color-scheme: dark)");
@@ -81,7 +82,7 @@ export function initTheme() {
   // Synchronous prime from cache — happens before any await.
   let cached = "light";
   try {
-    cached = localStorage.getItem(STORAGE_KEY) || "light";
+    cached = localStorage.getItem(STORAGE_KEY) || localStorage.getItem(LEGACY_STORAGE_KEY) || "light";
   } catch {}
   setAttr(cached);
 

@@ -1,6 +1,6 @@
 #!/bin/sh
-# Grant Bulbul the input-device access it needs on Wayland, where the
-# compositor blocks every user-space path. Bulbul talks to the kernel
+# Grant Swaralipi the input-device access it needs on Wayland, where the
+# compositor blocks every user-space path. Swaralipi talks to the kernel
 # directly on both ends:
 #   - reads /dev/input/event* (evdev) for an instant hold-to-talk hotkey
 #   - writes /dev/uinput to type the transcribed text into any app
@@ -12,13 +12,13 @@
 # secure-execution mode, which breaks the WebKitGTK GUI).
 set -e
 
-RULE=/etc/udev/rules.d/70-bulbul-uinput.rules
+RULE=/etc/udev/rules.d/70-swaralipi-uinput.rules
 
 # 1. udev rule. TAG+="uaccess" is the important part: systemd-logind grants
 #    the user of the ACTIVE session an ACL on the device, which takes effect
 #    IMMEDIATELY — no group membership involved, so no logout/login. That is
 #    what removes the "log out and back in once to finish setup" step that
-#    made Bulbul's first run on Linux feel broken next to Windows/macOS.
+#    made Swaralipi's first run on Linux feel broken next to Windows/macOS.
 #    GROUP/MODE stay behind it as the fallback for systems without logind,
 #    where the `input` group (step 2) is still the only mechanism.
 #    static_node makes the rule apply before the module is first opened.
@@ -42,9 +42,9 @@ modprobe uinput 2>/dev/null || true
 udevadm control --reload-rules 2>/dev/null || true
 udevadm trigger --subsystem-match=misc --attr-match=name=uinput 2>/dev/null \
     || udevadm trigger 2>/dev/null || true
-# udevadm trigger is ASYNCHRONOUS, and the installer launches Bulbul moments
+# udevadm trigger is ASYNCHRONOUS, and the installer launches Swaralipi moments
 # after this script returns — so without settling, the uaccess ACL can land
-# after Bulbul has already probed /dev/uinput and decided it has no access.
+# after Swaralipi has already probed /dev/uinput and decided it has no access.
 # That race would silently reinstate the "log out and back in" first run this
 # whole rule exists to remove. Bounded so a stuck udev can't hang the install.
 udevadm settle --timeout=5 2>/dev/null || true

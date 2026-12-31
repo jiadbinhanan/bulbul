@@ -1,6 +1,6 @@
 <?xml version="1.0" encoding="utf-8"?>
 <!--
-  Bulbul accessibility service — subscribed events + capabilities.
+  Swaralipi accessibility service — subscribed events + capabilities.
 
   accessibilityEventTypes:
     typeViewFocused — when the user taps into an editable field; this
@@ -20,7 +20,7 @@
     on every micro-event the system fires while typing.
 
   packageNames is intentionally OMITTED so the service receives
-    events from every app — Bulbul has to work anywhere the user
+    events from every app — Swaralipi has to work anywhere the user
     types, and per-app gating would mean maintaining a hand-curated
     allowlist that's wrong on day one.
 
@@ -37,7 +37,7 @@
     accessibility ON and this config unchanged. The production fix is
     Play Store distribution (a closed-testing track suffices); sideload
     users' workaround is the system accessibility shortcut (hold both
-    volume keys) to pause Bulbul during payment.
+    volume keys) to pause Swaralipi during payment.
 -->
 <accessibility-service xmlns:android="http://schemas.android.com/apk/res/android"
     android:accessibilityEventTypes="typeViewFocused|typeWindowStateChanged|typeWindowsChanged"

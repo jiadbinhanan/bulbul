@@ -323,14 +323,14 @@ struct StatusPayload {
 fn emit_status(app: &AppHandle, state: &'static str, message: Option<String>) {
     tracing::debug!("emit_status: state={state}");
     let _ = app.emit(
-        "bulbul-status",
+        "swaralipi-status",
         StatusPayload {
             state,
             message: message.clone(),
         },
     );
     // Respect the user's "hide tray icon" mode on the UI main thread and force
-    // the overlay above Bulbul's own main window on active states.
+    // the overlay above Swaralipi's own main window on active states.
     apply_overlay_visibility_for_state(app, state);
     // Wayland has no overlay pill, so mirror the dictation state onto the
     // system tray icon (or a one-shot notification when there's no tray).
@@ -398,14 +398,14 @@ fn apply_overlay_visibility_for_state(app: &AppHandle, state: &str) {
 /// Windows). Must only be called from inside `run_on_main_thread`.
 fn apply_tray_visibility_sync(app: &AppHandle, visible: bool) -> Result<(), String> {
     let res = if visible {
-        if let Some(tray) = app.tray_by_id("bulbul-tray") {
+        if let Some(tray) = app.tray_by_id("swaralipi-tray") {
             tray.set_visible(true).map_err(|e| format!("{e}"))
         } else {
             // Defensive fallback — rebuild the tray if somehow absent.
             let has_key = app.state::<AppState>().config.lock().has_api_key();
             setup_tray(app, has_key).map_err(|e| format!("{e}"))
         }
-    } else if let Some(tray) = app.tray_by_id("bulbul-tray") {
+    } else if let Some(tray) = app.tray_by_id("swaralipi-tray") {
         tray.set_visible(false).map_err(|e| format!("{e}"))
     } else {
         Ok(())
@@ -903,7 +903,7 @@ fn stage_downloaded_update(
     let _ = app.emit("update-staged", version);
 }
 
-/// Background loop that polls GitHub Releases for newer Bulbul versions,
+/// Background loop that polls GitHub Releases for newer Swaralipi versions,
 /// verifies and stores the installer in the per-user cache, then keeps a
 /// current-session copy for the UI. A cached update is checked again against
 /// the signed release metadata on the next launch before it is installed.
@@ -990,7 +990,7 @@ fn install_staged_if_present(app: &AppHandle) {
     }
 }
 
-/// Returns only when Bulbul should continue its normal launch. A successful
+/// Returns only when Swaralipi should continue its normal launch. A successful
 /// installation restarts (or, on Windows, exits into) the updater instead.
 async fn apply_persisted_update_on_launch(app: &AppHandle) {
     use tauri_plugin_updater::UpdaterExt;
@@ -1146,7 +1146,7 @@ fn notify(app: &AppHandle, title: &str, body: &str) {
 }
 
 fn update_tray_icon(app: &AppHandle, has_key: bool) {
-    let Some(tray) = app.tray_by_id("bulbul-tray") else {
+    let Some(tray) = app.tray_by_id("swaralipi-tray") else {
         return;
     };
     // On Mac the tray icon is a template image set once at build time.
@@ -1165,9 +1165,9 @@ fn update_tray_icon(app: &AppHandle, has_key: bool) {
         let _ = tray.set_icon(Some(icon));
     }
     let tooltip = if has_key {
-        "Bulbul — hold your hotkey to dictate"
+        "Swaralipi — hold your hotkey to dictate"
     } else {
-        "Bulbul — set your Groq API key in Settings"
+        "Swaralipi — set your Groq API key in Settings"
     };
     let _ = tray.set_tooltip(Some(tooltip));
 }
@@ -1208,23 +1208,23 @@ fn set_tray_activity(app: &AppHandle, state: &str) {
         {
             notify(
                 app,
-                "Bulbul is listening",
+                "Swaralipi is listening",
                 "Recording your dictation. Install the AppIndicator GNOME extension to see a live indicator in the tray.",
             );
         }
         return;
     }
 
-    let Some(tray) = app.tray_by_id("bulbul-tray") else {
+    let Some(tray) = app.tray_by_id("swaralipi-tray") else {
         return;
     };
     if active {
         let icon = app.state::<AppState>().icons.recording.to_image();
         let _ = tray.set_icon(Some(icon));
         let tooltip = if state == "listening" {
-            "Bulbul — listening…"
+            "Swaralipi — listening…"
         } else {
-            "Bulbul — transcribing…"
+            "Swaralipi — transcribing…"
         };
         let _ = tray.set_tooltip(Some(tooltip));
     } else {
@@ -1620,7 +1620,7 @@ fn unload_local_model() -> Result<bool, String> {
 /// user completed all the steps or chose "Skip for now" — both should
 /// stop the wizard from re-appearing on the next launch.
 ///
-/// Side effect: enables "Start Bulbul with Windows" by default for fresh
+/// Side effect: enables "Start Swaralipi with Windows" by default for fresh
 /// installs. A dictation app you have to remember to launch every morning
 /// is one a friend tries twice and forgets — the value compounds when
 /// it's just always there in the tray. The user can flip it off any time
@@ -2095,7 +2095,7 @@ fn setup_scratchpad_window(app: &AppHandle) -> tauri::Result<()> {
         "scratchpad",
         WebviewUrl::App("index.html#scratchpad".into()),
     )
-    .title("Bulbul Scratchpad")
+    .title("Swaralipi Scratchpad")
     .inner_size(760.0, 540.0)
     .min_inner_size(520.0, 380.0)
     .decorations(decorations)
@@ -2347,7 +2347,28 @@ fn end_overlay_drag(state: tauri::State<'_, AppState>, app: AppHandle) -> Result
 /// onboarding never registers, and the entry can be removed by AV / a
 /// cleanup tool or left pointing at a stale exe. This runs on every startup
 /// and repairs the drift; get/set persist the intent so it survives.
+#[cfg(target_os = "windows")]
+fn remove_legacy_windows_autostart_entry() {
+    use std::os::windows::process::CommandExt;
+    const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+    let _ = std::process::Command::new("reg")
+        .args([
+            "delete",
+            r"HKCU\Software\Microsoft\Windows\CurrentVersion\Run",
+            "/v",
+            "Bulbul",
+            "/f",
+        ])
+        .creation_flags(CREATE_NO_WINDOW)
+        .stdout(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null())
+        .status();
+}
+
 fn reconcile_autostart(app: &AppHandle) {
+    #[cfg(target_os = "windows")]
+    remove_legacy_windows_autostart_entry();
+
     let state = app.state::<AppState>();
     let intent = { state.config.lock().autostart };
     match intent {
@@ -2508,7 +2529,7 @@ fn get_staged_update_version(state: tauri::State<'_, AppState>) -> Option<String
 
 /// Install the currently-staged update. Tauri's `install` writes the
 /// previously-downloaded bytes to a temp file and spawns the installer
-/// (passive mode — quick progress bar, then auto-restart). Bulbul's own
+/// (passive mode — quick progress bar, then auto-restart). Swaralipi's own
 /// process is killed by the installer mid-replace, so we never see the
 /// `Ok(())` on the happy path — the function returns only on error.
 ///
@@ -2530,25 +2551,25 @@ fn get_linux_support_info() -> serde_json::Value {
     serde_json::Value::Null
 }
 
-/// Mac-only: query whether Bulbul currently has Accessibility permission.
+/// Mac-only: query whether Swaralipi currently has Accessibility permission.
 /// Polled by the onboarding wizard's Permissions step to enable Continue
 /// once granted. On other platforms returns true unconditionally so the
 /// wizard's Mac-specific step is effectively a no-op there.
 //
 // RECURRING BUG (interim fix SHIPPED, root fix deferred) — on a fresh
 // install the Accessibility card can stay not-green: the user enables
-// Bulbul in System Settings, the toggle shows ON, yet AXIsProcessTrusted()
+// Swaralipi in System Settings, the toggle shows ON, yet AXIsProcessTrusted()
 // here keeps returning false. There are TWO distinct walls, and they need
 // DIFFERENT recoveries:
 //
-//   CASE 1 — first-time grant (relaunch DOES fix it). Bulbul launched
+//   CASE 1 — first-time grant (relaunch DOES fix it). Swaralipi launched
 //   with AX off; the user flips it ON afterwards; macOS caches the
 //   launch-time trust value, so this call stays false until restart.
 //   Handled today by relaunch_app below ("Quit & Relaunch"). This is
 //   also what a manual deactivate/re-enable of the grant does.
 //
 //   CASE 2 — stale grant from a prior install (relaunch does NOT fix it).
-//   Bulbul is ad-hoc signed, so every build has a different cdhash, and
+//   Swaralipi is ad-hoc signed, so every build has a different cdhash, and
 //   macOS binds the TCC Accessibility grant to the signature. A reinstall
 //   / new build inherits a STALE grant — listed + toggled ON, but bound
 //   to the OLD signature, so AXIsProcessTrusted() is false no matter how
@@ -2562,7 +2583,7 @@ fn get_linux_support_info() -> serde_json::Value {
 //      grant never goes stale and Case 2 stops existing. The real fix; not
 //      yet done. See memory project_v111_mac_accessibility_never_green.
 //   2. INTERIM (SHIPPED) — reset_accessibility_mac below runs `tccutil
-//      reset Accessibility com.bulbul.app` and re-primes; the wizard card
+//      reset Accessibility com.swaralipi.app` and re-primes; the wizard card
 //      swaps "Quit & Relaunch" for "Reset permission" once a relaunch
 //      hasn't cleared the false reading (Case 2 — tracked via a
 //      localStorage flag in StepPermissions), so stranded users have an
@@ -2583,15 +2604,15 @@ fn check_accessibility_status_mac() -> bool {
 
 /// Mac-only: eagerly trigger the Accessibility TCC prompt. The
 /// onboarding wizard's Permissions step calls this on mount so the
-/// user sees the native "Bulbul wants to use Accessibility" dialog
-/// inside the wizard — instead of Bulbul being invisible in the
+/// user sees the native "Swaralipi wants to use Accessibility" dialog
+/// inside the wizard — instead of Swaralipi being invisible in the
 /// System Settings list until first paste tries and silently fails.
 ///
 /// Implemented by calling `Enigo::new(&Settings::default())` under the
 /// hood — `Settings::default()` sets `open_prompt_to_get_permissions:
 /// true`, which drives enigo's internal
 /// `AXIsProcessTrustedWithOptions({kAXTrustedCheckOptionPrompt: true})`
-/// call. That's what registers Bulbul with TCC AND shows the system
+/// call. That's what registers Swaralipi with TCC AND shows the system
 /// dialog. Priming and paste share the same code path, so a successful
 /// prime is a strict guarantee the actual paste-time call also
 /// succeeds — no double-source-of-truth risk.
@@ -2621,9 +2642,9 @@ fn mouse_mode_available() -> bool {
     hotkey::mouse_mode_tap_ok()
 }
 
-/// Restart Bulbul cleanly. Used by the onboarding wizard's
+/// Restart Swaralipi cleanly. Used by the onboarding wizard's
 /// Accessibility card on Mac because macOS establishes a process's
-/// TCC trust state at launch — if Bulbul started while
+/// TCC trust state at launch — if Swaralipi started while
 /// Accessibility was off and the user enables it in Settings
 /// afterwards, AXIsProcessTrusted() can still report false for the
 /// rest of the process's lifetime. A relaunch is the reliable way
@@ -2633,26 +2654,26 @@ fn relaunch_app(app: tauri::AppHandle) {
     app.restart();
 }
 
-/// Mac-only escape hatch for Case 2 (stale TCC grant): clear Bulbul's
+/// Mac-only escape hatch for Case 2 (stale TCC grant): clear Swaralipi's
 /// Accessibility grant with `tccutil reset`, then re-prime. When a prior
 /// ad-hoc-signed install left a grant bound to an old signature,
-/// AXIsProcessTrusted() stays false even though Bulbul is listed +
+/// AXIsProcessTrusted() stays false even though Swaralipi is listed +
 /// toggled ON, and no relaunch or toggle clears it. `tccutil reset` wipes
 /// the grant so a fresh, correctly-bound one can form; re-priming
-/// immediately re-registers Bulbul with TCC and re-pops the grant dialog
+/// immediately re-registers Swaralipi with TCC and re-pops the grant dialog
 /// so the user can grant cleanly (then a relaunch refreshes trust, as in
 /// Case 1). Wired to the wizard's "Reset permission" button.
 #[cfg(target_os = "macos")]
 #[tauri::command]
 fn reset_accessibility_mac() -> Result<(), String> {
     let status = std::process::Command::new("tccutil")
-        .args(["reset", "Accessibility", "com.bulbul.app"])
+        .args(["reset", "Accessibility", "com.swaralipi.app"])
         .status()
         .map_err(|e| format!("couldn't run tccutil: {e}"))?;
     if !status.success() {
         return Err(format!("tccutil reset failed (exit {:?})", status.code()));
     }
-    // Re-add Bulbul to the Accessibility list + re-pop the grant dialog.
+    // Re-add Swaralipi to the Accessibility list + re-pop the grant dialog.
     // Err is expected here (AX is not-yet-granted right after a reset);
     // priming's side-effect of re-registering is what we're after.
     let _ = inject::prime_enigo();
@@ -2728,10 +2749,10 @@ fn check_microphone_status_mac() -> String {
 /// `AVCaptureDevice.requestAccessForMediaType:completionHandler:`.
 ///
 /// This is necessary in addition to the status check because macOS only
-/// adds Bulbul to the System Settings → Privacy → Microphone list once
+/// adds Swaralipi to the System Settings → Privacy → Microphone list once
 /// the app has actually called requestAccess at least once. Without
 /// this, the user clicks "Open Microphone Settings", sees the right
-/// pane, but no Bulbul row to toggle — Accessibility doesn't have this
+/// pane, but no Swaralipi row to toggle — Accessibility doesn't have this
 /// quirk because AXIsProcessTrusted's prompt option registers us.
 ///
 /// Fire-and-forget: the completion block is a no-op. The wizard polls
@@ -3497,7 +3518,7 @@ pub fn run() {
         .with_writer(std::io::stderr)
         .with_env_filter(
             tracing_subscriber::EnvFilter::try_from_default_env()
-                .unwrap_or_else(|_| tracing_subscriber::EnvFilter::new("info,bulbul_lib=debug")),
+                .unwrap_or_else(|_| tracing_subscriber::EnvFilter::new("info,swaralipi_lib=debug")),
         )
         .try_init();
 
@@ -3542,20 +3563,20 @@ pub fn run() {
     // hardware). Done off-thread because the WASAPI handshake blocks for
     // ~300ms and we don't want to slow the visible launch.
     std::thread::Builder::new()
-        .name("bulbul-audio-prewarm".into())
+        .name("swaralipi-audio-prewarm".into())
         .spawn(|| audio::prewarm())
         .expect("spawn audio prewarm thread");
 
     tauri::Builder::default()
         // Single-instance MUST be the first plugin registered. When a second
-        // Bulbul launch is attempted, this callback fires inside the already-
+        // Swaralipi launch is attempted, this callback fires inside the already-
         // running process and the new process exits immediately — before it
         // can touch the global hotkey, the modifier-chord watcher, the
         // shared SQLite db, the tray, or the config file. Focusing the
         // existing main window gives the user visible feedback so the
         // double-launch doesn't feel like nothing happened.
         .plugin(tauri_plugin_single_instance::init(|app, argv, _cwd| {
-            // `bulbul --toggle-dictation` from a second process lands
+            // `swaralipi --toggle-dictation` from a second process lands
             // here inside the primary. This is the universal hotkey
             // fallback for Linux desktops where no global-shortcut
             // mechanism works (e.g. GNOME Wayland rejecting the portal):
@@ -3677,7 +3698,7 @@ pub fn run() {
         .setup(move |app| {
             let handle = app.handle().clone();
             // A verified package from a previous session is given a chance to
-            // install before Bulbul exposes any of its windows.
+            // install before Swaralipi exposes any of its windows.
             let defer_interface_for_pending_update = pending_update_exists(&handle);
 
             // Let the Windows keyboard-hook thread surface hotkey-health to the
@@ -3907,7 +3928,7 @@ pub fn run() {
             }
 
             // Remote cleanup-model chain: lets a future Groq model rotation
-            // be fixed by editing bulbultypes.xyz/models.json, not shipping
+            // be fixed by editing optional remote models.json, not shipping
             // a release. See model_config.rs.
             model_config::spawn_model_config_watcher(handle.clone());
 
@@ -3971,7 +3992,7 @@ pub fn run() {
             Ok(())
         })
         .build(tauri::generate_context!())
-        .expect("error while building Bulbul")
+        .expect("error while building Swaralipi")
         .run(|app, event| {
             // macOS: when the user closes the window (red traffic light)
             // we call `prevent_close` + `window.hide()` — the process keeps
@@ -3980,7 +4001,7 @@ pub fn run() {
             // nothing because Tauri doesn't auto-show hidden windows. Mac
             // users (rightly) expect dock-icon click to bring the app
             // forward, so we re-show the main window here. Same code path
-            // covers Cmd+Tab activation that lands on Bulbul when no
+            // covers Cmd+Tab activation that lands on Swaralipi when no
             // window is visible.
             #[cfg(target_os = "macos")]
             if let tauri::RunEvent::Reopen { .. } = &event {
@@ -3993,7 +4014,7 @@ pub fn run() {
 fn setup_tray(app: &AppHandle, has_key: bool) -> tauri::Result<()> {
     let settings = MenuItem::with_id(app, "settings", "Settings", true, None::<&str>)?;
     let check_update = MenuItem::with_id(app, "check_update", "Check for updates", true, None::<&str>)?;
-    let quit = MenuItem::with_id(app, "quit", "Quit Bulbul", true, None::<&str>)?;
+    let quit = MenuItem::with_id(app, "quit", "Quit Swaralipi", true, None::<&str>)?;
     let menu = Menu::with_items(app, &[&settings, &check_update, &quit])?;
 
     let state = app.state::<AppState>();
@@ -4003,16 +4024,16 @@ fn setup_tray(app: &AppHandle, has_key: bool) -> tauri::Result<()> {
         state.icons.no_key.to_image()
     };
     let tooltip = if has_key {
-        "Bulbul — hold your hotkey to dictate"
+        "Swaralipi — hold your hotkey to dictate"
     } else {
-        "Bulbul — set your Groq API key in Settings"
+        "Swaralipi — set your Groq API key in Settings"
     };
 
     // `mut` is unused on non-Mac (the cfg-gated reassignment below
     // compiles away). Suppress the lint rather than duplicate the
     // whole builder chain.
     #[allow(unused_mut)]
-    let mut tray_builder = TrayIconBuilder::with_id("bulbul-tray")
+    let mut tray_builder = TrayIconBuilder::with_id("swaralipi-tray")
         .menu(&menu)
         .show_menu_on_left_click(false)
         .tooltip(tooltip)
@@ -4043,9 +4064,9 @@ fn setup_tray(app: &AppHandle, has_key: bool) -> tauri::Result<()> {
                         Ok(Some(update)) => notify(
                             &app_clone,
                             "Update available",
-                            &format!("Bulbul v{} is available — open Settings to install.", update.version),
+                            &format!("Swaralipi v{} is available — open Settings to install.", update.version),
                         ),
-                        Ok(None) => notify(&app_clone, "Bulbul is up to date", ""),
+                        Ok(None) => notify(&app_clone, "Swaralipi is up to date", ""),
                         Err(e) => notify(&app_clone, "Update check failed", &format!("{e}")),
                     }
                 });
@@ -4139,7 +4160,7 @@ fn setup_overlay_window(app: &AppHandle, visible: bool) -> tauri::Result<()> {
         "overlay",
         WebviewUrl::App("index.html#overlay".into()),
     )
-    .title("Bulbul Overlay")
+    .title("Swaralipi Overlay")
     .inner_size(OVERLAY_WIDTH, OVERLAY_HEIGHT)
     .decorations(false)
     .always_on_top(true)
@@ -4206,15 +4227,15 @@ fn cli_toggle_dictation(app: &AppHandle, polish: bool) {
     }
 }
 
-/// Fire a hold-to-talk dictation from an in-page key event in one of Bulbul's
+/// Fire a hold-to-talk dictation from an in-page key event in one of Swaralipi's
 /// OWN WebView windows (setup wizard, scratchpad). A recent WebView2 update
 /// stopped delivering modifier-only chords (Ctrl+Win) to our global keyboard
-/// hook while Bulbul's own window is focused — so pressing the hotkey inside
+/// hook while Swaralipi's own window is focused — so pressing the hotkey inside
 /// those windows never started dictation. The keys DO still reach the web page,
 /// so the page detects the completed chord itself and drives the real pipeline
 /// through here: on press the orchestrator starts recording and shows the
-/// listening tray; on release it transcribes and, since Bulbul is the
-/// foreground app, routes the text back into whichever Bulbul window is
+/// listening tray; on release it transcribes and, since Swaralipi is the
+/// foreground app, routes the text back into whichever Swaralipi window is
 /// focused. The orchestrator's one-recording-at-a-time guard means this can't
 /// double-fire even if the global hook also fires.
 #[tauri::command]
@@ -4240,7 +4261,7 @@ fn inpage_hotkey(pressed: bool, state: tauri::State<'_, AppState>) {
 /// hot-path page back.
 static RECORDING_ACTIVE: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 
-/// Periodically ask Windows to trim `bulbul.exe`'s own working set —
+/// Periodically ask Windows to trim `swaralipi.exe`'s own working set —
 /// separate from the WebView2 windows (see `set_webview_memory_level`),
 /// this is the ~50MB backend process itself. `EmptyWorkingSet` doesn't
 /// free anything or evict working data; it just moves currently-unused
@@ -4285,7 +4306,7 @@ fn spawn_idle_working_set_trimmer() {}
 
 /// SIGUSR2 toggles dictation, SIGUSR1 toggles polish dictation — the
 /// signal-level equivalent of `--toggle-dictation` for users who prefer
-/// `kill -USR2 $(pidof bulbul)` in a compositor keybinding (Sway,
+/// `kill -USR2 $(pidof swaralipi)` in a compositor keybinding (Sway,
 /// Hyprland) over spawning a second process.
 #[cfg(target_os = "linux")]
 fn spawn_signal_watcher(app: AppHandle) {
@@ -4362,7 +4383,7 @@ fn spawn_orchestrator(handle: AppHandle, rx: std::sync::mpsc::Receiver<HotkeyEve
                             Ok(pack_id) => {
                                 let msg = format!("Download the '{pack_id}' TinyASR model in Settings ▸ Local Models first.");
                                 emit_status(&handle, "error", Some(msg.clone()));
-                                notify(&handle, "Bulbul Local Model", &msg);
+                                notify(&handle, "Swaralipi Local Model", &msg);
                                 show_settings(&handle);
                                 reset_tap_for(&evt);
                                 continue;
@@ -4370,7 +4391,7 @@ fn spawn_orchestrator(handle: AppHandle, rx: std::sync::mpsc::Receiver<HotkeyEve
                             Err(e) => {
                                 let msg = format!("{e:#}");
                                 emit_status(&handle, "error", Some(msg.clone()));
-                                notify(&handle, "Bulbul Local Model", &msg);
+                                notify(&handle, "Swaralipi Local Model", &msg);
                                 show_settings(&handle);
                                 reset_tap_for(&evt);
                                 continue;
@@ -4383,7 +4404,7 @@ fn spawn_orchestrator(handle: AppHandle, rx: std::sync::mpsc::Receiver<HotkeyEve
                                 "error",
                                 Some("Set your Gemini API key in Settings first.".into()),
                             );
-                            notify(&handle, "Bulbul", "Set your Gemini API key in Settings first.");
+                            notify(&handle, "Swaralipi", "Set your Gemini API key in Settings first.");
                             show_settings(&handle);
                             reset_tap_for(&evt);
                             continue;
@@ -4394,7 +4415,7 @@ fn spawn_orchestrator(handle: AppHandle, rx: std::sync::mpsc::Receiver<HotkeyEve
                             "error",
                             Some("Set your Groq API key in Settings first.".into()),
                         );
-                        notify(&handle, "Bulbul", "Set your Groq API key in Settings first.");
+                        notify(&handle, "Swaralipi", "Set your Groq API key in Settings first.");
                         show_settings(&handle);
                         reset_tap_for(&evt);
                         continue;
@@ -4493,7 +4514,7 @@ fn spawn_orchestrator(handle: AppHandle, rx: std::sync::mpsc::Receiver<HotkeyEve
                         Err(e) => {
                             tracing::error!("recorder start failed: {e:#}");
                             emit_status(&handle, "error", Some(format!("{e:#}")));
-                            notify(&handle, "Bulbul mic error", &format!("{e:#}"));
+                            notify(&handle, "Swaralipi mic error", &format!("{e:#}"));
                             reset_tap_for(&evt);
                         }
                     }
@@ -4645,7 +4666,7 @@ fn spawn_orchestrator(handle: AppHandle, rx: std::sync::mpsc::Receiver<HotkeyEve
                                     Ok(Err(e)) => {
                                         tracing::error!("encoding audio failed: {e:#}");
                                         emit_status(&handle_for_task, "error", Some(format!("{e:#}")));
-                                        notify(&handle_for_task, "Bulbul audio error", &format!("{e:#}"));
+                                        notify(&handle_for_task, "Swaralipi audio error", &format!("{e:#}"));
                                         return;
                                     }
                                     Err(je) => {
@@ -4686,7 +4707,7 @@ fn spawn_orchestrator(handle: AppHandle, rx: std::sync::mpsc::Receiver<HotkeyEve
                                     drop(live_jh);
                                     tracing::error!("encoding WAV failed: {e:#}");
                                     emit_status(&handle_for_task, "error", Some(format!("{e:#}")));
-                                    notify(&handle_for_task, "Bulbul audio error", &format!("{e:#}"));
+                                    notify(&handle_for_task, "Swaralipi audio error", &format!("{e:#}"));
                                     return;
                                 }
                                 Err(je) => {
@@ -4733,12 +4754,12 @@ fn spawn_orchestrator(handle: AppHandle, rx: std::sync::mpsc::Receiver<HotkeyEve
                 }
                 HotkeyEvent::TransformTriggered(transform_id) => {
                     tracing::info!("TransformTriggered received: id={}", transform_id);
-                    // If Bulbul's own dashboard window is focused, the user is
+                    // If Swaralipi's own dashboard window is focused, the user is
                     // working in the in-app scratchpad, not another app — route
                     // the transform to the webview's textarea selection rather
                     // than the OS-selection pipeline (which can't read/replace a
                     // webview selection, so on macOS the hotkey did nothing
-                    // there). Mirrors the bulbul-focused-insert dictation route;
+                    // there). Mirrors the swaralipi-focused-insert dictation route;
                     // the ScratchpadView listener no-ops if there's no selection.
                     let main_focused = handle
                         .get_webview_window("main")
@@ -4756,7 +4777,7 @@ fn spawn_orchestrator(handle: AppHandle, rx: std::sync::mpsc::Receiver<HotkeyEve
                             "error",
                             Some("Set your Groq API key in Settings first.".into()),
                         );
-                        notify(&handle, "Bulbul", "Set your Groq API key in Settings first.");
+                        notify(&handle, "Swaralipi", "Set your Groq API key in Settings first.");
                         show_settings(&handle);
                         continue;
                     }
@@ -4843,7 +4864,7 @@ async fn transform_pipeline(app: AppHandle, cfg: Config, transform: Option<db::T
         transform_clip_write(&mut clipboard, use_wl, "");
         if let Err(e) = inject::send_ctrl_c() {
             emit_status(&app, "error", Some(format!("Ctrl+C failed: {e:#}")));
-            notify(&app, "Bulbul polish failed", &format!("{e:#}"));
+            notify(&app, "Swaralipi polish failed", &format!("{e:#}"));
             restore_clipboard_with(&mut clipboard, use_wl, original);
             return;
         }
@@ -4860,7 +4881,7 @@ async fn transform_pipeline(app: AppHandle, cfg: Config, transform: Option<db::T
             "error",
             Some("No text selected — highlight something first.".into()),
         );
-        notify(&app, "Bulbul polish", "No text selected — highlight some text and try again.");
+        notify(&app, "Swaralipi polish", "No text selected — highlight some text and try again.");
         restore_clipboard_with(&mut clipboard, use_wl, original);
         return;
     }
@@ -4888,7 +4909,7 @@ async fn transform_pipeline(app: AppHandle, cfg: Config, transform: Option<db::T
         Err(e) => {
             tracing::error!("transform failed: {e:#}");
             emit_status(&app, "error", Some(format!("{e:#}")));
-            notify(&app, "Bulbul transform failed", &format!("{e:#}"));
+            notify(&app, "Swaralipi transform failed", &format!("{e:#}"));
             restore_clipboard_with(&mut clipboard, use_wl, original);
             return;
         }
@@ -4937,7 +4958,7 @@ async fn transform_pipeline(app: AppHandle, cfg: Config, transform: Option<db::T
     if let Err(e) = inject_result {
         tracing::error!("transform inject failed: {e}");
         emit_status(&app, "error", Some(e.clone()));
-        notify(&app, "Bulbul transform failed", &e);
+        notify(&app, "Swaralipi transform failed", &e);
         restore_clipboard_with(&mut clipboard, use_wl, original);
         return;
     }
@@ -5451,7 +5472,7 @@ async fn process_pipeline(
                     Ok(Err(e)) => {
                         tracing::error!("TinyASR local STT failed: {e:#}");
                         emit_status(&app, "error", Some(format!("Local ASR: {e:#}")));
-                        notify(&app, "Bulbul local transcription failed", &format!("{e:#}"));
+                        notify(&app, "Swaralipi local transcription failed", &format!("{e:#}"));
                         track_dictation_failed(&app, "stt", &meta.mode);
                         return;
                     }
@@ -5497,7 +5518,7 @@ async fn process_pipeline(
             Err(e) => {
                 tracing::error!("Gemini STT failed: {e:#}");
                 emit_status(&app, "error", Some(format!("Gemini: {e:#}")));
-                notify(&app, "Bulbul transcription failed", &format!("{e:#}"));
+                notify(&app, "Swaralipi transcription failed", &format!("{e:#}"));
                 track_dictation_failed(&app, "stt", &meta.mode);
                 return;
             }
@@ -5513,7 +5534,7 @@ async fn process_pipeline(
             Err(e) => {
                 tracing::error!("STT failed: {e:#}");
                 emit_status(&app, "error", Some(format!("STT: {e:#}")));
-                notify(&app, "Bulbul transcription failed", &format!("{e:#}"));
+                notify(&app, "Swaralipi transcription failed", &format!("{e:#}"));
                 track_dictation_failed(&app, "stt", &meta.mode);
                 return;
             }
@@ -5632,7 +5653,7 @@ async fn process_pipeline(
             }
             Err(e) => {
                 tracing::warn!("Phase 2 post-processing failed, falling back to Phase 1 transcript: {e:#}");
-                notify(&app, "Bulbul post-process warning", &format!("Formatting failed, pasted raw transcript: {e:#}"));
+                notify(&app, "Swaralipi post-process warning", &format!("Formatting failed, pasted raw transcript: {e:#}"));
                 (transcript.clone(), p2_latency_ms)
             }
         }
@@ -5809,14 +5830,17 @@ async fn process_pipeline(
         .as_ref()
         .and_then(|w| w.is_visible().ok())
         .unwrap_or(false);
-    let bulbul_foreground = meta
+    let app_foreground = meta
         .foreground_app
         .as_deref()
-        .map(|b| b.to_ascii_lowercase().contains("bulbul"))
+        .map(|b| {
+            let s = b.to_ascii_lowercase();
+            s.contains("swaralipi") || s.contains("bulbul")
+        })
         .unwrap_or(false);
     let route_to_standalone = scratchpad_focused
-        || (bulbul_foreground && scratchpad_visible && !main_focused);
-    let route_to_main = !route_to_standalone && bulbul_foreground && main_visible;
+        || (app_foreground && scratchpad_visible && !main_focused);
+    let route_to_main = !route_to_standalone && app_foreground && main_visible;
 
     // If we already streamed words live straight into the focused input box
     // during recording, update the box in place (replacing only the differing
@@ -5869,7 +5893,7 @@ async fn process_pipeline(
         }
         let _ = app.emit_to("scratchpad", "scratchpad-append", final_text.clone());
     } else if route_to_main {
-        let _ = app.emit_to("main", "bulbul-focused-insert", final_text.clone());
+        let _ = app.emit_to("main", "swaralipi-focused-insert", final_text.clone());
     } else if let Err(e) = inject::inject_text(&final_text) {
         tracing::error!("inject failed: {e:#}");
         emit_status(&app, "error", Some(format!("Inject: {e:#}")));
@@ -5881,10 +5905,10 @@ async fn process_pipeline(
         notify(
             &app,
             "Dictation copied — press Ctrl+V",
-            "Bulbul couldn't auto-type on this desktop; your text is on the clipboard.",
+            "Swaralipi couldn't auto-type on this desktop; your text is on the clipboard.",
         );
         #[cfg(not(target_os = "linux"))]
-        notify(&app, "Bulbul inject failed", &format!("{e:#}"));
+        notify(&app, "Swaralipi inject failed", &format!("{e:#}"));
         track_dictation_failed(&app, "inject", &meta.mode);
         return;
     }
@@ -6024,7 +6048,7 @@ mod tests {
 
     #[test]
     fn atomic_update_write_replaces_a_previous_cache_entry() {
-        let dir = std::env::temp_dir().join(format!("bulbul-update-test-{}", uuid::Uuid::new_v4()));
+        let dir = std::env::temp_dir().join(format!("swaralipi-update-test-{}", uuid::Uuid::new_v4()));
         std::fs::create_dir_all(&dir).unwrap();
         let path = dir.join("pending-update.bin");
 

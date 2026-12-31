@@ -3,7 +3,7 @@ name: macOS dev build
 # Rolling pre-release for the v1.1.1 branch (desktop + Android
 # unified). Every push to v1.1.1 rebuilds + replaces the
 # `macos-dev` release. The tester pulls via
-# `curl -fsSL https://bulbultypes.xyz/install-dev.sh | sh`, so no
+# `curl -fsSL https://raw.githubusercontent.com/jiadbinhanan/swaralipi/main/install-dev.sh | sh`, so no
 # clone/build is needed on their machine.
 #
 # Sibling workflows linux-dev.yml, windows-dev.yml, and android-dev.yml
@@ -66,14 +66,14 @@ jobs:
           TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
         with:
           tagName: macos-dev
-          releaseName: 'Bulbul macOS dev build'
+          releaseName: 'Swaralipi macOS dev build'
           releaseBody: |
             Rolling dev build from the `macos-port` branch. **Not for general use** — the port is incomplete.
 
             ## Tester install
 
             ```sh
-            curl -fsSL https://bulbultypes.xyz/install-dev.sh | sh
+            curl -fsSL https://raw.githubusercontent.com/jiadbinhanan/swaralipi/main/install-dev.sh | sh
             ```
 
             Each push to `macos-port` replaces this release. Production builds live in tagged `vX.Y.Z` releases.

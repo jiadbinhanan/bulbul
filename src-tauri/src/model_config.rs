@@ -1,10 +1,9 @@
 // SPDX-License-Identifier: GPL-3.0-only
 // Copyright (c) 2026 Romanch Roshan Singh
 
-//! Remote-hosted cleanup-model chain, fetched from bulbultypes.xyz so a
-//! Groq model rotation (like qwen3.6-27b's 2026-09-14 retirement) can be
-//! fixed by editing a JSON file and redeploying the site — no app release,
-//! no store review. Fetched periodically in the background and cached to
+//! Optional remote-hosted cleanup-model chain (disabled when `MODELS_URL` is
+//! blank; `model_registry.rs` already provides live Gemini/Groq/Cerebras
+//! model discovery). Fetched periodically in the background and cached to
 //! a local file; `groq::cleanup_chain` only ever reads that local cache —
 //! the network fetch never sits in the record→transcribe→cleanup→inject
 //! path. If nothing has ever fetched successfully (offline first run, or
@@ -25,9 +24,10 @@ use anyhow::{Context, Result};
 use serde::{Deserialize, Serialize};
 use std::path::PathBuf;
 use std::time::Duration;
+#[cfg(desktop)]
 use tauri::{AppHandle, Manager};
 
-const MODELS_URL: &str = "https://bulbultypes.xyz/models.json";
+const MODELS_URL: &str = "";
 /// Matches the existing GitHub update-watcher's cadence — one shared
 /// "how often do we phone home for something non-urgent" rhythm.
 const POLL_INTERVAL: Duration = Duration::from_secs(6 * 60 * 60);
@@ -95,6 +95,9 @@ async fn verify_against_groq(chain: Vec<String>, api_key: &str) -> Vec<String> {
 }
 
 async fn fetch_and_cache_once(api_key: &str) -> Result<()> {
+    if MODELS_URL.trim().is_empty() {
+        return Ok(());
+    }
     let client = reqwest::Client::builder()
         .timeout(Duration::from_secs(15))
         .build()

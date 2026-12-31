@@ -1,13 +1,13 @@
 [package]
-name = "bulbul"
-version = "1.2.3"
-description = "Free, open-source voice dictation for Windows, macOS, Linux, and Android, powered by Groq"
-authors = ["Bulbul contributors"]
+name = "swaralipi"
+version = "2.0.0"
+description = "Free, open-source Bengali, Banglish & multilingual voice dictation for Windows, macOS, Linux, and Android"
+authors = ["Swaralipi contributors"]
 edition = "2021"
 license = "GPL-3.0-only"
 
 [lib]
-name = "bulbul_lib"
+name = "swaralipi_lib"
 crate-type = ["staticlib", "cdylib", "rlib"]
 
 # Tauri 2's `tauri::generate_context!()` decides at compile time
@@ -203,7 +203,7 @@ evdev = "0.13"
 # libei_tokio only. (Its ashpd ^0.12 coexists with our 0.13.)
 enigo = { version = "0.6.1", default-features = false, features = ["libei_tokio"] }
 # SIGUSR1/SIGUSR2 handlers — DE-level custom shortcuts can `kill -USR2`
-# (or run `bulbul --toggle-dictation`) to drive dictation on compositors
+# (or run `swaralipi --toggle-dictation`) to drive dictation on compositors
 # without a working GlobalShortcuts portal.
 signal-hook = "0.3"
 

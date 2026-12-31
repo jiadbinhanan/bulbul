@@ -5,7 +5,7 @@
 // feature. Both platforms now bias the cleanup LLM with a tone hint chosen
 // by which app you're dictating into (WhatsApp → casual, Outlook → formal,
 // …) — see Cleanup.kt's styleModifier, called from categoryForApp below via
-// BulbulConfig.styleForApp. That LLM pass is the only thing that currently
+// SwaralipiConfig.styleForApp. That LLM pass is the only thing that currently
 // applies style; it's the whole app's cleanup pass (guards against
 // answering the dictation etc. — see Cleanup.kt), not a separate slow path.
 //
@@ -22,7 +22,7 @@
 // us Java package names instead, so the mapping table below is Android
 // packages. Anything unknown falls through to "other".
 
-package com.bulbul.app
+package com.swaralipi.app
 
 object AppStyle {
 

@@ -91,7 +91,7 @@ pub fn stop() {
 /// mirrors what the real device actually reports — an unusual mouse
 /// missing an axis type just means the virtual one skips it too.
 fn build_virtual_mirror(device: &Device) -> std::io::Result<VirtualDevice> {
-    let mut builder = VirtualDeviceBuilder::new()?.name("Bulbul Virtual Mouse");
+    let mut builder = VirtualDeviceBuilder::new()?.name("Swaralipi Virtual Mouse");
     if let Some(keys) = device.supported_keys() {
         builder = builder.with_keys(keys)?;
     }
@@ -114,7 +114,7 @@ fn build_virtual_mirror(device: &Device) -> std::io::Result<VirtualDevice> {
 /// immediate `EVIOCGRAB` there can race the compositor/session manager
 /// still enumerating input devices — the physical mouse gets grabbed but
 /// the virtual mirror that's supposed to replace it never gets attached,
-/// leaving the cursor dead until Bulbul is killed (confirmed live: a user
+/// leaving the cursor dead until Swaralipi is killed (confirmed live: a user
 /// restart hung with a dead mouse but a responsive keyboard on every
 /// distro tested, right after a fresh install — autostart + Mouse mode
 /// both default on). Later re-registrations (e.g. toggling Mouse mode in
@@ -124,7 +124,7 @@ pub fn register(tx: Sender<HotkeyEvent>) {
     if FIRST_REGISTER.swap(false, Ordering::SeqCst) {
         let seen_generation = GENERATION.load(Ordering::SeqCst);
         thread::Builder::new()
-            .name("bulbul-mouse-mode-grace".into())
+            .name("swaralipi-mouse-mode-grace".into())
             .spawn(move || {
                 thread::sleep(FIRST_GRAB_GRACE);
                 // Skip if superseded meanwhile (stop() or another
@@ -159,7 +159,7 @@ fn register_now(tx: Sender<HotkeyEvent>) {
                 suppressing += 1;
                 let tx = tx.clone();
                 thread::Builder::new()
-                    .name("bulbul-evdev-mouse".into())
+                    .name("swaralipi-evdev-mouse".into())
                     .spawn(move || grabbed_reader_loop(device, virt, path, tx, generation))
                     .ok();
             }
@@ -177,7 +177,7 @@ fn register_now(tx: Sender<HotkeyEvent>) {
                 }
                 let tx = tx.clone();
                 thread::Builder::new()
-                    .name("bulbul-evdev-mouse".into())
+                    .name("swaralipi-evdev-mouse".into())
                     .spawn(move || observe_only_reader_loop(device, path, tx, generation))
                     .ok();
             }

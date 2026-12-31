@@ -6,25 +6,25 @@ blank_issues_enabled: false
 
 contact_links:
   - name: 💬 Ask a question
-    url: https://github.com/codedpool/bulbul/discussions/categories/q-a
+    url: https://github.com/jiadbinhanan/swaralipi/discussions/categories/q-a
     about: |
       Not sure if it's a bug? Trying to figure out how something works? Want
       help with your Groq key, hotkey conflict, or setup? Q&A is the place.
 
   - name: 💡 Share an idea
-    url: https://github.com/codedpool/bulbul/discussions/categories/ideas
+    url: https://github.com/jiadbinhanan/swaralipi/discussions/categories/ideas
     about: |
-      Early-stage idea, half-formed thought, "what if Bulbul did X"? Start
+      Early-stage idea, half-formed thought, "what if Swaralipi did X"? Start
       there. Concrete proposals graduate to feature-request issues.
 
   - name: 🎉 Show what you built
-    url: https://github.com/codedpool/bulbul/discussions/categories/show-and-tell
+    url: https://github.com/jiadbinhanan/swaralipi/discussions/categories/show-and-tell
     about: |
-      Built a cool transform? A workflow you use Bulbul for daily? A fork?
+      Built a cool transform? A workflow you use Swaralipi for daily? A fork?
       Show and Tell.
 
   - name: 📣 Announcements
-    url: https://github.com/codedpool/bulbul/discussions/categories/announcements
+    url: https://github.com/jiadbinhanan/swaralipi/discussions/categories/announcements
     about: |
       Releases, deprecations, breaking changes get posted here. Subscribe
       if you want a heads-up.

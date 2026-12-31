@@ -43,7 +43,7 @@ fn x11_foreground_app() -> Option<AppInfo> {
     // Prefer _NET_ACTIVE_WINDOW: it points at the active *client* window, which
     // owns WM_CLASS. `get_input_focus` + walk-to-top-level instead lands on the
     // WM's reparenting *frame* for decorated windows, and the frame has no
-    // WM_CLASS — so external apps returned None while Bulbul's own borderless
+    // WM_CLASS — so external apps returned None while Swaralipi's own borderless
     // window (never reparented) was the only one that worked. Fall back to the
     // focus walk for the rare WM that doesn't set _NET_ACTIVE_WINDOW.
     let window = active_window(&conn, root).or_else(|| focused_top_level(&conn, root))?;

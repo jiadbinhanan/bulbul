@@ -6,14 +6,14 @@
 // These mirror the desktop defaults seeded in db.rs (DEFAULT_TRANSFORMS)
 // so the mobile PROCESS_TEXT flow applies exactly the same prompts the
 // desktop app uses — a transform feels identical whether it's triggered
-// by an Alt+N hotkey on the desktop or the "Bulbul" entry in the Android
+// by an Alt+N hotkey on the desktop or the "Swaralipi" entry in the Android
 // text-selection toolbar.
 //
 // Compiled-in for now. When mobile grows editable transforms (the
 // list_transforms / add_transform commands in mobile.rs are still stubs)
 // these become the seed set and move to config-backed storage.
 
-package com.bulbul.app
+package com.swaralipi.app
 
 object Transforms {
 

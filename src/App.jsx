@@ -15,7 +15,7 @@ import TransformsView from "./views/TransformsView.jsx";
 import StyleView from "./views/StyleView.jsx";
 import ScratchpadView from "./views/ScratchpadView.jsx";
 import ContextModesView from "./views/ContextModesView.jsx";
-import bulbulMark from "./assets/bulbul-mark.png";
+import swaralipiMark from "./assets/swaralipi-mark.png";
 import OnboardingWizard from "./onboarding/OnboardingWizard.jsx";
 import TooltipProvider from "./components/TooltipProvider.jsx";
 import LinuxSupportBanner from "./LinuxSupportBanner.jsx";
@@ -266,13 +266,13 @@ function App() {
     // mount. Android has no equivalent — Play manages its own update
     // rollout and notifications, and there's no keyless way to ask "is
     // there a newer version on Play" the way desktop asks GitHub — so
-    // Bulbul doesn't try to detect updates itself there (see Settings ▸
+    // Swaralipi doesn't try to detect updates itself there (see Settings ▸
     // About, which just opens the Play listing on Android instead).
     if (!IS_ANDROID) invoke("get_staged_update_version").then(setStagedUpdate).catch(() => {});
     const unStaged = IS_ANDROID
       ? Promise.resolve(() => {})
       : listen("update-staged", (e) => setStagedUpdate(e.payload));
-    const un = listen("bulbul-status", (e) => setStatus(e.payload));
+    const un = listen("swaralipi-status", (e) => setStatus(e.payload));
     const onKey = (e) => {
       // Escape-to-hide is desktop-only — Android handles app dismissal
       // via the system back button and home gesture, and there's no
@@ -325,7 +325,7 @@ function App() {
 
   // Desktop only — stagedUpdate is never set on Android (see the mount
   // effect above), so this never runs there. Returns only on failure; on
-  // success the installer takes over and relaunches Bulbul.
+  // success the installer takes over and relaunches Swaralipi.
   async function installUpdate() {
     setInstalling(true);
     try {
@@ -482,8 +482,8 @@ function App() {
             </svg>
           </button>
           <div className="m-appbar-brand">
-            <img src={bulbulMark} alt="" className="m-brand-mark" aria-hidden />
-            <span className="m-brand-text">bulbul</span>
+            <img src={swaralipiMark} alt="" className="m-brand-mark" aria-hidden />
+            <span className="m-brand-text">swaralipi</span>
           </div>
           <button
             className="m-icon-btn"
@@ -541,8 +541,8 @@ function App() {
               })}
               <div className="m-sheet-foot">
                 <span className="m-sheet-brand">
-                  <img src={bulbulMark} alt="" className="m-sheet-brand-mark" aria-hidden />
-                  <span className="m-sheet-brand-text">bulbul</span>
+                  <img src={swaralipiMark} alt="" className="m-sheet-brand-mark" aria-hidden />
+                  <span className="m-sheet-brand-text">swaralipi</span>
                 </span>
                 <span className="muted small">v1.2.2 · GPL-3.0</span>
               </div>
@@ -619,8 +619,8 @@ function App() {
 
       <aside className="sidebar">
         <div className="brand">
-          <img src={bulbulMark} alt="" className="brand-mark" aria-hidden />
-          <div className="brand-text">bulbul</div>
+          <img src={swaralipiMark} alt="" className="brand-mark" aria-hidden />
+          <div className="brand-text">swaralipi</div>
         </div>
         <nav className="nav">
           {SECTIONS.map((s) => {
@@ -674,7 +674,7 @@ function App() {
               </label>
               <label
                 className="sidebar-toggle-row"
-                title="When on, the dashboard pops up at startup. When off, Bulbul boots silently to the tray — the pill still appears when you dictate."
+                title="When on, the dashboard pops up at startup. When off, Swaralipi boots silently to the tray — the pill still appears when you dictate."
               >
                 <span className="sidebar-toggle-label">Open at startup</span>
                 <span className={`toggle ${config.open_dashboard_on_launch ? "on" : ""}`}>
@@ -688,7 +688,7 @@ function App() {
               </label>
               <label
                 className="sidebar-toggle-row"
-                title={`When on, the system-tray icon disappears. Bulbul keeps running in the background — the pill only appears while you're dictating. ${RELAUNCH_HINT}`}
+                title={`When on, the system-tray icon disappears. Swaralipi keeps running in the background — the pill only appears while you're dictating. ${RELAUNCH_HINT}`}
               >
                 <span className="sidebar-toggle-label">Hide tray icon</span>
                 <span className={`toggle ${config.hide_tray ? "on" : ""}`}>
@@ -720,7 +720,7 @@ function App() {
           <div className="update-banner" role="status">
             <span className="update-banner-dot" aria-hidden />
             <span className="update-banner-text">
-              <strong>Bulbul v{stagedUpdate}</strong> is ready — it will install automatically next time Bulbul starts.
+              <strong>Swaralipi v{stagedUpdate}</strong> is ready — it will install automatically next time Swaralipi starts.
             </span>
             <button
               className="update-banner-btn"
@@ -869,7 +869,7 @@ function PrivacyModal({ onAck }) {
       <div className="modal">
         <h2>Before you start</h2>
         <p>
-          Depending on the engine you choose, Bulbul either transcribes{" "}
+          Depending on the engine you choose, Swaralipi either transcribes{" "}
           <strong>100% locally on your device</strong> (TinyASR — zero internet,
           zero API calls) or sends audio/text using <em>your own</em> API key to{" "}
           <strong>Google Gemini</strong>, <strong>Groq</strong>, or{" "}
@@ -899,7 +899,7 @@ function ComingSoon({ id }) {
   };
   const blurbs = {
     insights: "Usage stats, your voice profile, top corrections — coming as part of the V2 build.",
-    dictionary: "Manage word substitutions Bulbul applies before injection.",
+    dictionary: "Manage word substitutions Swaralipi applies before injection.",
     snippets: "Saved phrases that expand on trigger (e.g. \"my email\" → real email).",
     transforms: "Multiple polish prompts — Polish, Make Formal, Bulletize, and your own.",
     style: "Your voice profile: most-used words, peak hours, catchphrases.",

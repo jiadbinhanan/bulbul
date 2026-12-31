@@ -22,7 +22,7 @@
 // the standard ACTION_ARGUMENT_SET_TEXT_CHARSEQUENCE bundle key the
 // platform expects.
 
-package com.bulbul.app
+package com.swaralipi.app
 
 import android.accessibilityservice.AccessibilityService
 import android.os.Bundle
@@ -32,10 +32,10 @@ import java.lang.ref.WeakReference
 
 object TextInjector {
 
-    private const val TAG = "BulbulInject"
+    private const val TAG = "SwaralipiInject"
 
     /// Weak so we don't pin the service after the user disables
-    /// accessibility for Bulbul.
+    /// accessibility for Swaralipi.
     @Volatile private var serviceRef: WeakReference<AccessibilityService>? = null
 
     fun bind(service: AccessibilityService) {
@@ -113,7 +113,7 @@ object TextInjector {
             } else {
                 // Fire-and-forget: watch this field for a hand-edit so
                 // Insights/Dictionary can learn from it. See CorrectionWatcher.
-                CorrectionWatcher.watch(svc, combined, BulbulAccessibilityService.targetPackage)
+                CorrectionWatcher.watch(svc, combined, SwaralipiAccessibilityService.targetPackage)
             }
             ok
         } finally {
@@ -185,7 +185,7 @@ object TextInjector {
         return try {
             val cm = svc.getSystemService(android.content.Context.CLIPBOARD_SERVICE)
                 as android.content.ClipboardManager
-            cm.setPrimaryClip(android.content.ClipData.newPlainText("Bulbul", text))
+            cm.setPrimaryClip(android.content.ClipData.newPlainText("Swaralipi", text))
             if (!node.isFocused) node.performAction(AccessibilityNodeInfo.ACTION_FOCUS)
             node.performAction(AccessibilityNodeInfo.ACTION_PASTE)
         } catch (t: Throwable) {

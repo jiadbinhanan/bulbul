@@ -3,7 +3,7 @@
 
 import { useEffect, useState } from "react";
 
-// Standard DOM MouseEvent.button values Chromium (Bulbul's WebView on
+// Standard DOM MouseEvent.button values Chromium (Swaralipi's WebView on
 // Windows/Linux) and most browsers deliver for the buttons Mouse mode
 // supports: 1 = middle, 3 = back, 4 = forward. Left (0) and right (2)
 // are never offered — they're needed for normal clicking. Side-button

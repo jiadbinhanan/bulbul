@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-only
 // Copyright (c) 2026 Romanch Roshan Singh
 
-// The foreground service that owns Bulbul's floating bubble + (later)
+// The foreground service that owns Swaralipi's floating bubble + (later)
 // the mic stream.
 //
 // Why a foreground service?
@@ -13,14 +13,14 @@
 //     bubble goes with it (no leaked windows).
 //
 // Phase 5 scope (this file): the service starts up, surfaces a
-// persistent notification ("Bulbul is listening"), and adds a
+// persistent notification ("Swaralipi is listening"), and adds a
 // draggable circular bubble to the system overlay layer. Tap,
 // long-press, and drag are detected and logged — they don't yet
 // trigger dictation. Audio capture + JNI bridge to Rust + transcript
 // injection all land in Phase 6.
 //
 // Lifecycle:
-//   - BulbulAccessibilityService starts us with startForegroundService
+//   - SwaralipiAccessibilityService starts us with startForegroundService
 //     the first time the user focuses an editable field after the
 //     service is enabled.
 //   - We stop ourselves once the focused field goes away for more
@@ -32,7 +32,7 @@
 //     keyboard underneath stays interactive because the bubble's
 //     LayoutParams flags don't include FLAG_NOT_FOCUSABLE clears.
 
-package com.bulbul.app
+package com.swaralipi.app
 
 import android.app.Notification
 import android.app.NotificationChannel
@@ -61,7 +61,7 @@ import java.io.File
 import java.io.FileOutputStream
 import kotlin.concurrent.thread
 
-class BulbulForegroundService : Service() {
+class SwaralipiForegroundService : Service() {
 
     private var windowManager: WindowManager? = null
     private var bubbleView: BubbleView? = null
@@ -79,7 +79,7 @@ class BulbulForegroundService : Service() {
     private var pendingAppPackage: String? = null
 
     /// The snooze drop-target shown at the bottom of the screen while the
-    /// bubble is being dragged; dropping the bubble onto it snoozes Bulbul.
+    /// bubble is being dragged; dropping the bubble onto it snoozes Swaralipi.
     /// Its center (screen px) is cached so the drag-end hit-test is cheap.
     private var snoozeTargetView: SnoozeTargetView? = null
     private var snoozeCenterX = 0
@@ -90,7 +90,7 @@ class BulbulForegroundService : Service() {
     override fun onCreate() {
         super.onCreate()
         Log.i(TAG, "service onCreate")
-        BulbulBridge.ensureInitialized(this)
+        SwaralipiBridge.ensureInitialized(this)
         createNotificationChannel()
         startInForeground()
         recorder = AudioRecorder(this)
@@ -100,7 +100,7 @@ class BulbulForegroundService : Service() {
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
         // Sticky so the system restarts us if we're killed for memory
-        // pressure while the user has Bulbul enabled. The
+        // pressure while the user has Swaralipi enabled. The
         // AccessibilityService will re-trigger us anyway, but sticky
         // smooths over edge cases.
         return START_STICKY
@@ -138,16 +138,16 @@ class BulbulForegroundService : Service() {
     }
 
     private fun startBubbleRecording(r: AudioRecorder) {
-        val sttProv = BulbulConfig.sttProvider(this)
+        val sttProv = SwaralipiConfig.sttProvider(this)
         if (sttProv == "tinyasr" || sttProv == "tinyasr_hybrid") {
-            if (!BulbulBridge.isLocalModelInstalled("bn")) {
+            if (!SwaralipiBridge.isLocalModelInstalled("bn")) {
                 showToast("TinyASR বাংলা মডেল ডাউনলোড করা নেই — অ্যাপের Settings → Local Models থেকে ডাউনলোড করুন।")
                 return
             }
         }
         val ok = r.start()
         if (ok) {
-            pendingAppPackage = BulbulAccessibilityService.targetPackage
+            pendingAppPackage = SwaralipiAccessibilityService.targetPackage
             bubbleView?.setProcessing(false)
             bubbleView?.setRecording(true)
             restoreNormalNotification()
@@ -182,12 +182,12 @@ class BulbulForegroundService : Service() {
         }
         val appPkg = pendingAppPackage
         bubbleView?.setProcessing(true)
-        thread(name = "BulbulTranscribe", isDaemon = true) {
+        thread(name = "SwaralipiTranscribe", isDaemon = true) {
             try {
-                val lang = BulbulConfig.language(this)
-                val contextModeId = BulbulConfig.activeContextModeId(this)
-                val sttProv = BulbulConfig.sttProvider(this)
-                val p1Mode = BulbulConfig.phase1Mode(this)
+                val lang = SwaralipiConfig.language(this)
+                val contextModeId = SwaralipiConfig.activeContextModeId(this)
+                val sttProv = SwaralipiConfig.sttProvider(this)
+                val p1Mode = SwaralipiConfig.phase1Mode(this)
                 val friendly = friendlyAppName(appPkg)
 
                 val opts = ProcessAudioOptions(
@@ -200,13 +200,13 @@ class BulbulForegroundService : Service() {
                 )
 
                 val resJson = try {
-                    BulbulBridge.processVoiceAudioWithOptions(
+                    SwaralipiBridge.processVoiceAudioWithOptions(
                         pcm,
                         AudioRecorder.SAMPLE_RATE_HZ,
                         opts.toJson()
                     )
                 } catch (t: Throwable) {
-                    Log.e(TAG, "BulbulBridge.processVoiceAudioWithOptions failed", t)
+                    Log.e(TAG, "SwaralipiBridge.processVoiceAudioWithOptions failed", t)
                     "{}"
                 }
                 val result = ProcessAudioResult.fromJson(resJson)
@@ -323,11 +323,11 @@ class BulbulForegroundService : Service() {
         try {
             val cm = getSystemService(Context.CLIPBOARD_SERVICE)
                 as android.content.ClipboardManager
-            cm.setPrimaryClip(android.content.ClipData.newPlainText("Bulbul", text))
+            cm.setPrimaryClip(android.content.ClipData.newPlainText("Swaralipi", text))
             android.os.Handler(android.os.Looper.getMainLooper()).post {
                 android.widget.Toast.makeText(
                     this,
-                    "Bulbul: transcript copied — long-press the field to paste",
+                    "Swaralipi: transcript copied — long-press the field to paste",
                     android.widget.Toast.LENGTH_LONG,
                 ).show()
             }
@@ -355,7 +355,7 @@ class BulbulForegroundService : Service() {
         val x = prefs.getInt(BUBBLE_X, 0)
         val y = prefs.getInt(BUBBLE_Y, 0)
         // MUST match the size showBubble() actually renders with
-        // (BulbulConfig.overlaySize, user-adjustable 40-120dp), not the
+        // (SwaralipiConfig.overlaySize, user-adjustable 40-120dp), not the
         // unrelated BUBBLE_SIZE_DP=56 constant. That mismatch used to
         // treat a perfectly valid edge-flush position — the default
         // 52dp bubble is smaller than the 56dp assumed here — as
@@ -364,7 +364,7 @@ class BulbulForegroundService : Service() {
         // START_STICKY) and snapping back to the default corner. This
         // is what made a user-dragged position look like it kept
         // "changing on its own".
-        val sizePx = BulbulConfig.overlaySize(this).dp(this)
+        val sizePx = SwaralipiConfig.overlaySize(this).dp(this)
         val screenW = resources.displayMetrics.widthPixels
         val screenH = resources.displayMetrics.heightPixels
         // If the saved position would put the bubble entirely or
@@ -476,7 +476,7 @@ class BulbulForegroundService : Service() {
 
     /// Builds the fg-service notification in one of two states:
     ///  - normal: "Tap the bubble to dictate"; tapping opens the app.
-    ///  - recovery: shown when a permission Bulbul needs was revoked
+    ///  - recovery: shown when a permission Swaralipi needs was revoked
     ///    mid-use (mic can't record, or the overlay can't be drawn).
     ///    Tapping jumps straight to SetupActivity to re-grant. Without
     ///    this the failures are logcat-only and the app looks dead.
@@ -489,7 +489,7 @@ class BulbulForegroundService : Service() {
             (if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) PendingIntent.FLAG_IMMUTABLE else 0)
         val contentIntent = PendingIntent.getActivity(this, if (recovery) 1 else 0, intent, piFlags)
         return NotificationCompat.Builder(this, CHANNEL_ID)
-            .setContentTitle(if (recovery) "Bulbul is paused" else "Bulbul")
+            .setContentTitle(if (recovery) "Swaralipi is paused" else "Swaralipi")
             .setContentText(text)
             .setSmallIcon(android.R.drawable.ic_btn_speak_now)
             .setOngoing(true)
@@ -522,7 +522,7 @@ class BulbulForegroundService : Service() {
         if (Build.VERSION.SDK_INT < Build.VERSION_CODES.O) return
         val channel = NotificationChannel(
             CHANNEL_ID,
-            "Bulbul bubble",
+            "Swaralipi bubble",
             NotificationManager.IMPORTANCE_LOW,
         ).apply {
             description = "Persistent notification for the floating bubble"
@@ -533,8 +533,8 @@ class BulbulForegroundService : Service() {
     }
 
     /// Background refresh of the remote cleanup-model chain (see
-    /// BulbulConfig.fetchAndCacheModelChain) — lets a future Groq model
-    /// rotation be fixed by editing bulbultypes.xyz/models.json and
+    /// SwaralipiConfig.fetchAndCacheModelChain) — lets a future Groq model
+    /// rotation be fixed by editing optional remote models.json and
     /// redeploying the site, not shipping an app release. Runs once
     /// shortly after the service starts, then repeats on a slow cadence
     /// for any long-lived session; most of the time a fresh fetch happens
@@ -545,7 +545,7 @@ class BulbulForegroundService : Service() {
         thread {
             Thread.sleep(10_000)
             while (true) {
-                BulbulConfig.fetchAndCacheModelChain(this)
+                SwaralipiConfig.fetchAndCacheModelChain(this)
                 Thread.sleep(6 * 60 * 60 * 1000L)
             }
         }
@@ -576,8 +576,8 @@ class BulbulForegroundService : Service() {
         // Size + opacity come from Settings → Overlay (config.json), read
         // each time the bubble is drawn so a change applies the next time it
         // appears. View alpha makes the whole bubble see-through.
-        val sizePx = BulbulConfig.overlaySize(this).dp(this)
-        view.alpha = BulbulConfig.overlayOpacity(this)
+        val sizePx = SwaralipiConfig.overlaySize(this).dp(this)
+        view.alpha = SwaralipiConfig.overlayOpacity(this)
         val params = WindowManager.LayoutParams(
             sizePx,
             sizePx,
@@ -723,13 +723,13 @@ class BulbulForegroundService : Service() {
     /// bubble stays gone until the deadline passes (shouldShowBubble checks
     /// isSnoozed on the next IME event).
     private fun snoozeNow() {
-        val minutes = BulbulConfig.snoozeMinutes(this)
+        val minutes = SwaralipiConfig.snoozeMinutes(this)
         val untilSecs = System.currentTimeMillis() / 1000 + minutes * 60L
-        BulbulConfig.setSnoozedUntil(this, untilSecs)
+        SwaralipiConfig.setSnoozedUntil(this, untilSecs)
         android.widget.Toast.makeText(
-            this, "Bulbul snoozed for ${snoozeLabel(minutes)}", android.widget.Toast.LENGTH_SHORT,
+            this, "Swaralipi snoozed for ${snoozeLabel(minutes)}", android.widget.Toast.LENGTH_SHORT,
         ).show()
-        BulbulAccessibilityService.notifySnoozed()
+        SwaralipiAccessibilityService.notifySnoozed()
         stopSelf()
     }
 
@@ -740,8 +740,8 @@ class BulbulForegroundService : Service() {
     }
 
     companion object {
-        private const val TAG = "BulbulFG"
-        private const val CHANNEL_ID = "bulbul.bubble"
+        private const val TAG = "SwaralipiFG"
+        private const val CHANNEL_ID = "swaralipi.bubble"
         private const val NOTIFICATION_ID = 1001
         private const val NORMAL_TEXT = "Tap the bubble to dictate"
         private const val BUBBLE_SIZE_DP = 56
@@ -755,7 +755,7 @@ class BulbulForegroundService : Service() {
         // Bubble position cache — separate from config.json because
         // it's a transient UI concern, not a setting the user
         // configures through the React Settings page.
-        private const val BUBBLE_PREFS = "bulbul_bubble"
+        private const val BUBBLE_PREFS = "swaralipi_bubble"
         private const val BUBBLE_X = "x"
         private const val BUBBLE_Y = "y"
         private const val MIN_DICTATION_MS = 350L
@@ -764,7 +764,7 @@ class BulbulForegroundService : Service() {
         /// Start the foreground service if it isn't already running.
         /// Safe to call repeatedly.
         fun start(context: Context) {
-            val intent = Intent(context, BulbulForegroundService::class.java)
+            val intent = Intent(context, SwaralipiForegroundService::class.java)
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
                 context.startForegroundService(intent)
             } else {
@@ -773,7 +773,7 @@ class BulbulForegroundService : Service() {
         }
 
         fun stop(context: Context) {
-            context.stopService(Intent(context, BulbulForegroundService::class.java))
+            context.stopService(Intent(context, SwaralipiForegroundService::class.java))
         }
     }
 }
@@ -798,7 +798,7 @@ private data class BubbleCallbacks(
 /// the user has unambiguous feedback while audio is being captured.
 private class BubbleView(context: Context, private val cb: BubbleCallbacks) : View(context) {
     /// The bubble IS the app icon: a black rounded-square tile with the
-    /// gold Bulbul bird centered on it — identical to the launcher icon.
+    /// gold Swaralipi bird centered on it — identical to the launcher icon.
     /// The whole view's alpha (set from the user's overlay-opacity
     /// setting in showBubble) is what makes it see-through; nothing here
     /// dims the icon itself.
@@ -813,7 +813,7 @@ private class BubbleView(context: Context, private val cb: BubbleCallbacks) : Vi
         strokeWidth = 3.5f
     }
     private val birdBitmap: Bitmap? = try {
-        BitmapFactory.decodeResource(context.resources, R.drawable.bulbul_bird)
+        BitmapFactory.decodeResource(context.resources, R.drawable.swaralipi_logo)
     } catch (t: Throwable) {
         Log.w(TAG, "bird bitmap decode failed", t)
         null
@@ -995,7 +995,7 @@ private class BubbleView(context: Context, private val cb: BubbleCallbacks) : Vi
     }
 
     companion object {
-        private const val TAG = "BulbulBubble"
+        private const val TAG = "SwaralipiBubble"
         private const val TOUCH_SLOP_PX = 12
         // Corner radius of the black tile as a fraction of its width —
         // tuned to read like the launcher icon's rounded square.

@@ -29,8 +29,8 @@ val keystoreProperties = Properties().apply {
 android {
     compileSdk = 36
     ndkVersion = "29.0.13846066"
-    namespace = "com.bulbul.app"
-    val defaultAppId = "com.bulbul.app"
+    namespace = "com.swaralipi.app"
+    val defaultAppId = "com.swaralipi.app"
     defaultConfig {
         manifestPlaceholders["usesCleartextTraffic"] = "false"
         applicationId = project.findProperty("applicationId") as? String ?: defaultAppId
@@ -54,7 +54,7 @@ android {
                 keyPassword = keystoreProperties.getProperty("keyPassword")
                 // Both V1 (JAR signing) and V2 (APK signing block) on
                 // so Android can verify the APK across the full range
-                // of versions Bulbul supports (minSdk 24 → API 36).
+                // of versions Swaralipi supports (minSdk 24 → API 36).
                 // Skipping V2 makes Play Protect more aggressive
                 // about flagging the install.
                 enableV1Signing = true
@@ -76,7 +76,7 @@ android {
             }
         }
         getByName("release") {
-            // Use the unique Bulbul release keystore when available,
+            // Use the unique Swaralipi release keystore when available,
             // fall back to the debug signer otherwise. The debug
             // signer is the well-known Android dev key — Play Protect
             // blocks installs of APKs that combine it with the

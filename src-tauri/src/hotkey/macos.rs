@@ -345,8 +345,8 @@ pub fn spawn_mouse_mode_watcher(tx: Sender<HotkeyEvent>) {
             if result.is_err() && !reported {
                 reported = true;
                 tracing::error!(
-                    "Mac mouse-mode: CGEventTap install failed — macOS is refusing to let Bulbul \
-                     tap mouse events. Grant Bulbul permission under System Settings > Privacy & \
+                    "Mac mouse-mode: CGEventTap install failed — macOS is refusing to let Swaralipi \
+                     tap mouse events. Grant Swaralipi permission under System Settings > Privacy & \
                      Security (Accessibility, and Input Monitoring if listed), then it will pick \
                      itself up within a few seconds; no relaunch needed. Every other feature is \
                      unaffected — this permission is only used by Mouse mode. Retrying quietly."

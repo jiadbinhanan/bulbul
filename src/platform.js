@@ -23,23 +23,23 @@ export const IS_WINDOWS = !IS_MOBILE && !IS_MAC && !IS_LINUX;
 
 /// Platform-aware label for the autostart toggle in Settings.
 export const AUTOSTART_LABEL = IS_MAC
-  ? "Open Bulbul at login"
+  ? "Open Swaralipi at login"
   : IS_LINUX
-    ? "Start Bulbul automatically"
+    ? "Start Swaralipi automatically"
     : IS_ANDROID
-      ? "Start Bulbul on boot"
-      : "Start Bulbul with Windows";
+      ? "Start Swaralipi on boot"
+      : "Start Swaralipi with Windows";
 
-/// Platform-aware "where do I find Bulbul if I close the window"
+/// Platform-aware "where do I find Swaralipi if I close the window"
 /// hint. Tray icon hide path uses this; the wording matches what users
 /// would actually look for on their OS.
 export const RELAUNCH_HINT = IS_MAC
-  ? "Re-launch Bulbul from Spotlight or Applications."
+  ? "Re-launch Swaralipi from Spotlight or Applications."
   : IS_LINUX
-    ? "Re-launch Bulbul from your application launcher."
+    ? "Re-launch Swaralipi from your application launcher."
     : IS_ANDROID
-      ? "Re-open Bulbul from your app drawer."
-      : "Re-launch Bulbul from the Start menu.";
+      ? "Re-open Swaralipi from your app drawer."
+      : "Re-launch Swaralipi from the Start menu.";
 
 /// Generic OS noun for hero copy ("Hold your hotkey anywhere on X").
 export const OS_NOUN = IS_MAC

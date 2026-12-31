@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-only
 // Copyright (c) 2026 Romanch Roshan Singh
 
-// Bulbul on Android (and eventually iOS).
+// Swaralipi on Android (and eventually iOS).
 //
 // Phase 1: Tauri app that boots, opens the WebView, loads dist/index.html.
 // Phase 2: stubbed the mount-time invoke commands so the loading screen
@@ -77,7 +77,7 @@ fn spawn_idle_model_reaper() {
 
 /// One-time idempotent migration from legacy Android JSON stores
 /// (`context_modes.json`, `vocabulary_profiles.json`, `dictionary.json`,
-/// `snippets.json`) into the single SQLite `bulbul.db` source of truth.
+/// `snippets.json`) into the single SQLite `swaralipi.db` source of truth.
 /// Migrated files are renamed to `.migrated.bak` so deletions stay deleted.
 fn ensure_legacy_json_migrated(app_dir: &std::path::Path, db: &db::Db) {
     if LEGACY_JSON_MIGRATED.get().is_some() {
@@ -220,10 +220,10 @@ fn open_migrated_db(app: Option<&tauri::AppHandle>) -> Result<db::Db, String> {
     Ok(db)
 }
 
-/// Where Bulbul keeps mobile config on disk. Tauri's app_data_dir on
+/// Where Swaralipi keeps mobile config on disk. Tauri's app_data_dir on
 /// Android resolves to Context.getFilesDir() (i.e.
-/// /data/data/com.bulbul.app/files/), so reading the same path from
-/// Kotlin via `filesDir` is the bridge that lets BulbulForegroundService
+/// /data/data/com.swaralipi.app/files/), so reading the same path from
+/// Kotlin via `filesDir` is the bridge that lets SwaralipiForegroundService
 /// pick up the Groq API key the React Settings UI saves here.
 const MOBILE_CONFIG_FILE: &str = "config.json";
 
@@ -711,7 +711,7 @@ fn get_insights_usage(app: tauri::AppHandle) -> Value {
     let today = now.div_euclid(86_400);
 
     let total_words: i64 = rows.iter().map(|r| r["word_count"].as_i64().unwrap_or(0)).sum();
-    // fix_count per row is a raw-vs-final word-level diff (BulbulForegroundService
+    // fix_count per row is a raw-vs-final word-level diff (SwaralipiForegroundService
     // countFixes), same meaning as desktop's count_fixes — it folds in the
     // Cleanup LLM's edits together with dictionary substitutions. Split back
     // out below via dictionary_fixes (summed from dictionary.json hit_count,
@@ -843,7 +843,7 @@ fn voice_stats_value(app: &tauri::AppHandle) -> Value {
     let catchphrase = top_catchphrase(&texts);
 
     // Peak (day-of-week, hour) bucket across all history. Rows written after
-    // this fix carry real local "dow"/"hour" (BulbulForegroundService::
+    // this fix carry real local "dow"/"hour" (SwaralipiForegroundService::
     // recordHistory, via the JVM's timezone database); older rows fall back
     // to a UTC-derived bucket from `ts` so they still count rather than
     // vanishing from the stat.
@@ -1025,7 +1025,7 @@ fn format_hour(hour: i64) -> String {
 /// Friendly app name → the same category vocabulary db.rs's categorize_app
 /// uses on desktop. Keyed on the launcher-visible label ("WhatsApp"), NOT
 /// the package id ("com.whatsapp") — history.jsonl's foreground_app has
-/// always stored the label (BulbulForegroundService resolves it via
+/// always stored the label (SwaralipiForegroundService resolves it via
 /// friendlyAppName before writing), and corrections.json now does the same
 /// (CorrectionWatcher). Matching is case-insensitive since PackageManager
 /// labels aren't guaranteed to match a fixed case. Deliberately
@@ -1883,7 +1883,7 @@ fn open_scratchpad() -> Result<(), String> {
 
 /// Persists onboarding completion so the first-launch wizard never shows
 /// again. Read-modify-write of config.json (keeps the key/language/etc. the
-/// wizard just saved). Called by the wizard's final "Open Bulbul" button.
+/// wizard just saved). Called by the wizard's final "Open Swaralipi" button.
 #[tauri::command]
 fn complete_onboarding(app: tauri::AppHandle) -> Result<(), String> {
     let mut cfg = read_config(&app).unwrap_or_default();
@@ -2921,7 +2921,7 @@ async fn process_android_audio(
         .as_deref()
         .map(str::trim)
         .filter(|s| !s.is_empty())
-        .unwrap_or("Bulbul Keyboard");
+        .unwrap_or("Swaralipi Keyboard");
 
     let initial_audio_name = format!("{recording_id}.opus");
     let _ = db::save_recording(
@@ -3640,13 +3640,13 @@ pub mod jni_bridge {
     pub fn call_main_activity_static(method: &str) -> Result<(), String> {
         let vm = JVM.get().ok_or_else(|| "JavaVM not initialized yet".to_string())?;
         let mut env = vm.attach_current_thread().map_err(|e| e.to_string())?;
-        let class = env.find_class("com/bulbul/app/MainActivity").map_err(|e| e.to_string())?;
+        let class = env.find_class("com/swaralipi/app/MainActivity").map_err(|e| e.to_string())?;
         env.call_static_method(class, method, "()V", &[]).map_err(|e| e.to_string())?;
         Ok(())
     }
 
     #[no_mangle]
-    pub extern "system" fn Java_com_bulbul_app_BulbulBridge_initDataDir(
+    pub extern "system" fn Java_com_swaralipi_app_SwaralipiBridge_initDataDir(
         mut env: JNIEnv,
         _class: JClass,
         dir_path: JString,
@@ -3677,7 +3677,7 @@ pub mod jni_bridge {
     }
 
     #[no_mangle]
-    pub extern "system" fn Java_com_bulbul_app_BulbulBridge_processVoiceAudio(
+    pub extern "system" fn Java_com_swaralipi_app_SwaralipiBridge_processVoiceAudio(
         mut env: JNIEnv,
         _class: JClass,
         pcm_bytes: JByteArray,
@@ -3706,7 +3706,7 @@ pub mod jni_bridge {
     }
 
     #[no_mangle]
-    pub extern "system" fn Java_com_bulbul_app_BulbulBridge_processVoiceAudioWithOptions(
+    pub extern "system" fn Java_com_swaralipi_app_SwaralipiBridge_processVoiceAudioWithOptions(
         mut env: JNIEnv,
         _class: JClass,
         pcm_bytes: JByteArray,
@@ -3731,7 +3731,7 @@ pub mod jni_bridge {
     }
 
     #[no_mangle]
-    pub extern "system" fn Java_com_bulbul_app_BulbulBridge_transformSelectedText(
+    pub extern "system" fn Java_com_swaralipi_app_SwaralipiBridge_transformSelectedText(
         mut env: JNIEnv,
         _class: JClass,
         selected_text: JString,
@@ -3751,7 +3751,7 @@ pub mod jni_bridge {
     }
 
     #[no_mangle]
-    pub extern "system" fn Java_com_bulbul_app_BulbulBridge_rerunPhase2(
+    pub extern "system" fn Java_com_swaralipi_app_SwaralipiBridge_rerunPhase2(
         mut env: JNIEnv,
         _class: JClass,
         recording_id: JString,
@@ -3775,7 +3775,7 @@ pub mod jni_bridge {
     }
 
     #[no_mangle]
-    pub extern "system" fn Java_com_bulbul_app_BulbulBridge_getRecentRecordings(
+    pub extern "system" fn Java_com_swaralipi_app_SwaralipiBridge_getRecentRecordings(
         env: JNIEnv,
         _class: JClass,
         limit: jint,
@@ -3786,7 +3786,7 @@ pub mod jni_bridge {
     }
 
     #[no_mangle]
-    pub extern "system" fn Java_com_bulbul_app_BulbulBridge_getVocabularyProfiles(
+    pub extern "system" fn Java_com_swaralipi_app_SwaralipiBridge_getVocabularyProfiles(
         env: JNIEnv,
         _class: JClass,
     ) -> jstring {
@@ -3796,7 +3796,7 @@ pub mod jni_bridge {
     }
 
     #[no_mangle]
-    pub extern "system" fn Java_com_bulbul_app_BulbulBridge_toggleVocabularyProfile(
+    pub extern "system" fn Java_com_swaralipi_app_SwaralipiBridge_toggleVocabularyProfile(
         _env: JNIEnv,
         _class: JClass,
         id: jlong,
@@ -3810,7 +3810,7 @@ pub mod jni_bridge {
     }
 
     #[no_mangle]
-    pub extern "system" fn Java_com_bulbul_app_BulbulBridge_getContextModes(
+    pub extern "system" fn Java_com_swaralipi_app_SwaralipiBridge_getContextModes(
         env: JNIEnv,
         _class: JClass,
     ) -> jstring {
@@ -3820,7 +3820,7 @@ pub mod jni_bridge {
     }
 
     #[no_mangle]
-    pub extern "system" fn Java_com_bulbul_app_BulbulBridge_getLocalModelStatus(
+    pub extern "system" fn Java_com_swaralipi_app_SwaralipiBridge_getLocalModelStatus(
         mut env: JNIEnv,
         _class: JClass,
         pack_id: JString,
@@ -3839,7 +3839,7 @@ pub mod jni_bridge {
     }
 
     #[no_mangle]
-    pub extern "system" fn Java_com_bulbul_app_BulbulBridge_unloadLocalModel(
+    pub extern "system" fn Java_com_swaralipi_app_SwaralipiBridge_unloadLocalModel(
         _env: JNIEnv,
         _class: JClass,
     ) -> jboolean {
@@ -3847,7 +3847,7 @@ pub mod jni_bridge {
     }
 
     #[no_mangle]
-    pub extern "system" fn Java_com_bulbul_app_BulbulBridge_prewarmLocalModel(
+    pub extern "system" fn Java_com_swaralipi_app_SwaralipiBridge_prewarmLocalModel(
         mut env: JNIEnv,
         _class: JClass,
         pack_id: JString,
@@ -3862,7 +3862,7 @@ pub mod jni_bridge {
     }
 
     #[no_mangle]
-    pub extern "system" fn Java_com_bulbul_app_BulbulBridge_startLiveLocalSession(
+    pub extern "system" fn Java_com_swaralipi_app_SwaralipiBridge_startLiveLocalSession(
         mut env: JNIEnv,
         _class: JClass,
         language: JString,
@@ -3910,7 +3910,7 @@ pub mod jni_bridge {
     }
 
     #[no_mangle]
-    pub extern "system" fn Java_com_bulbul_app_BulbulBridge_pushLiveAudioChunk(
+    pub extern "system" fn Java_com_swaralipi_app_SwaralipiBridge_pushLiveAudioChunk(
         env: JNIEnv,
         _class: JClass,
         pcm_bytes: JByteArray,
@@ -3937,7 +3937,7 @@ pub mod jni_bridge {
     }
 
     #[no_mangle]
-    pub extern "system" fn Java_com_bulbul_app_BulbulBridge_finishLiveLocalSession(
+    pub extern "system" fn Java_com_swaralipi_app_SwaralipiBridge_finishLiveLocalSession(
         env: JNIEnv,
         _class: JClass,
     ) -> jstring {
@@ -3953,7 +3953,7 @@ pub mod jni_bridge {
     }
 
     #[no_mangle]
-    pub extern "system" fn Java_com_bulbul_app_BulbulBridge_cancelLiveLocalSession(
+    pub extern "system" fn Java_com_swaralipi_app_SwaralipiBridge_cancelLiveLocalSession(
         _env: JNIEnv,
         _class: JClass,
     ) {
@@ -3965,7 +3965,7 @@ pub mod jni_bridge {
     }
 
     #[no_mangle]
-    pub extern "system" fn Java_com_bulbul_app_BulbulBridge_syncWebdav(
+    pub extern "system" fn Java_com_swaralipi_app_SwaralipiBridge_syncWebdav(
         env: JNIEnv,
         _class: JClass,
     ) -> jstring {
@@ -4112,5 +4112,5 @@ pub fn run() {
             prune_unpinned_cloud_audio,
         ])
         .run(tauri::generate_context!())
-        .expect("error while running Bulbul on mobile");
+        .expect("error while running Swaralipi on mobile");
 }

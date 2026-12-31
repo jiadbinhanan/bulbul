@@ -12,11 +12,11 @@
 // the `self_correction_rule!` + `bullet_rule!` macros. They are a SECOND
 // source of truth — any edit to the desktop prompt must be mirrored here.
 //
-// Runs on the BulbulTranscribe background thread (blocking HTTP is fine),
+// Runs on the SwaralipiTranscribe background thread (blocking HTTP is fine),
 // inserted right after transcription and before the dictionary/snippet
 // passes — exactly where desktop runs cleanup.
 
-package com.bulbul.app
+package com.swaralipi.app
 
 import android.content.Context
 import android.util.Log
@@ -24,7 +24,7 @@ import org.json.JSONObject
 import java.io.File
 
 object Cleanup {
-    private const val TAG = "BulbulCleanup"
+    private const val TAG = "SwaralipiCleanup"
     private const val HISTORY_FILE = "history.jsonl"
 
     // Cleanup fallback chain, primary-first — mirrors groq.rs CLEANUP_FALLBACK.
@@ -49,7 +49,7 @@ object Cleanup {
 
         val system = buildSystemPrompt(context, mode, appPkg, friendly)
         val user = "Raw transcript:\n$transcript"
-        val chain = cleanupChain(context, BulbulConfig.chatModel(context))
+        val chain = cleanupChain(context, SwaralipiConfig.chatModel(context))
         val rawWords = wordCount(transcript)
 
         for (model in chain) {
@@ -85,8 +85,8 @@ object Cleanup {
         return transcript.trim()
     }
 
-    /// Fallback order comes from BulbulConfig.cachedCleanupChain when a
-    /// remote fetch from bulbultypes.xyz/models.json has ever succeeded (a
+    /// Fallback order comes from SwaralipiConfig.cachedCleanupChain when a
+    /// remote fetch from optional remote models.json has ever succeeded (a
     /// local SharedPreferences read, not network — no added latency here),
     /// falling back to the embedded CLEANUP_FALLBACK seed when nothing's
     /// cached yet. Mirrors groq.rs cleanup_chain.
@@ -94,7 +94,7 @@ object Cleanup {
         val chain = ArrayList<String>()
         val p = primary.trim()
         if (p.isNotEmpty()) chain.add(p)
-        val fallback = BulbulConfig.cachedCleanupChain(context) ?: CLEANUP_FALLBACK
+        val fallback = SwaralipiConfig.cachedCleanupChain(context) ?: CLEANUP_FALLBACK
         for (m in fallback) if (!chain.contains(m)) chain.add(m)
         return chain
     }
@@ -104,15 +104,15 @@ object Cleanup {
     // ---------------------------------------------------------------------
 
     private fun buildSystemPrompt(context: Context, mode: String, appPkg: String?, friendly: String?): String {
-        val styleEnabled = BulbulConfig.styleEnabled(context)
+        val styleEnabled = SwaralipiConfig.styleEnabled(context)
 
         // style_extra: the style modifier (gated on style_enabled) plus, when
         // personalize_cleanup is on and mode != raw, recent-example few-shots.
         val styleParts = ArrayList<String>()
         if (styleEnabled) {
-            styleModifier(BulbulConfig.styleForApp(context, appPkg, friendly))?.let { styleParts.add(it) }
+            styleModifier(SwaralipiConfig.styleForApp(context, appPkg, friendly))?.let { styleParts.add(it) }
         }
-        if (BulbulConfig.personalizeCleanup(context) && mode != "raw") {
+        if (SwaralipiConfig.personalizeCleanup(context) && mode != "raw") {
             styleMemory(context, friendly, mode, 3)?.let { styleParts.add(it) }
         }
         val styleBlock = if (styleParts.isEmpty()) "" else "\n\n" + styleParts.joinToString("\n\n")
@@ -171,7 +171,7 @@ object Cleanup {
     // ---------------------------------------------------------------------
 
     private fun styleMemory(context: Context, app: String?, mode: String, k: Int): String? {
-        val file = File(BulbulConfig.dataDir(context), HISTORY_FILE)
+        val file = File(SwaralipiConfig.dataDir(context), HISTORY_FILE)
         if (!file.exists()) return null
         val lines = try {
             file.readLines()

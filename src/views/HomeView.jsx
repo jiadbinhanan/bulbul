@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: GPL-3.0-only
-// Copyright (c) 2026 Romanch Roshan Singh & Bulbul contributors
+// Copyright (c) 2026 Romanch Roshan Singh & Swaralipi contributors
 
 import { useEffect, useState } from "react";
 import { invoke } from "@tauri-apps/api/core";
@@ -54,7 +54,7 @@ export default function HomeView({ displayName, avatarDataUrl, onNavigate }) {
     }
     load();
 
-    const un = listen("bulbul-status", (e) => {
+    const un = listen("swaralipi-status", (e) => {
       if (e.payload?.state === "done") {
         invoke("list_recordings_v2", { limit: RECENT_LIMIT, offset: 0 })
           .then((recs) => mounted && setRecordings(recs))
@@ -128,12 +128,12 @@ export default function HomeView({ displayName, avatarDataUrl, onNavigate }) {
       </header>
 
       <FeatureHero
-        dismissKey="bulbul.home.hero.dismissed"
+        dismissKey="swaralipi.home.hero.dismissed"
         title={<>Speak. Edit. <em>Move on.</em></>}
         blurb={
           IS_ANDROID
-            ? "Switch to the Bulbul System Keyboard (or enable the optional floating bubble), speak, and get clean text right where your cursor is."
-            : `Hold your hotkey anywhere on ${OS_NOUN}, talk, release. Bulbul transcribes, formats with your active Context Mode, and types right at your cursor.`
+            ? "Switch to the Swaralipi System Keyboard (or enable the optional floating bubble), speak, and get clean text right where your cursor is."
+            : `Hold your hotkey anywhere on ${OS_NOUN}, talk, release. Swaralipi transcribes, formats with your active Context Mode, and types right at your cursor.`
         }
         image={featureHomeImg}
       />

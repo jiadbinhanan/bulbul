@@ -30,7 +30,7 @@ export default function Overlay() {
   const [contextModes, setContextModes] = useState([]);
   const [activeModeId, setActiveModeId] = useState(1);
   const [modeOpen, setModeOpen] = useState(false);
-  // Bulbul's pipeline emits state="idle" with a message string for the
+  // Swaralipi's pipeline emits state="idle" with a message string for the
   // two silent-rejection paths ("Too short, ignored." and "Silence —
   // nothing to transcribe."). Without inflating those into a distinct
   // transient state, the overlay swallows them — the pill just shrinks
@@ -67,7 +67,7 @@ export default function Overlay() {
       .then((modes) => setContextModes(modes || []))
       .catch(() => {});
 
-    const un1 = listen("bulbul-status", (e) => {
+    const un1 = listen("swaralipi-status", (e) => {
       const payload = e.payload || { state: "idle", message: null };
       setStatus(payload);
       if (payload.state === "idle" && payload.message) {

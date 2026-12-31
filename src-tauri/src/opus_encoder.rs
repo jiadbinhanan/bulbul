@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: GPL-3.0-only
-// Copyright (c) 2026 Bulbul contributors
+// Copyright (c) 2026 Swaralipi contributors
 
 //! Pure-Rust Ogg Opus Audio Encoder.
 //!
@@ -48,7 +48,7 @@ pub fn encode_pcm_to_ogg_opus(samples: &[i16]) -> Result<Vec<u8>> {
         .map_err(|e| anyhow!("Failed to write OpusHead packet: {e:?}"))?;
 
     // 2. Write OpusTags header packet (must be second packet on its own page)
-    let tags_packet = build_opus_tags("bulbul");
+    let tags_packet = build_opus_tags("swaralipi");
     ogg_writer
         .write_packet(tags_packet.into_boxed_slice(), serial_number, PacketWriteEndInfo::EndPage, 0)
         .map_err(|e| anyhow!("Failed to write OpusTags packet: {e:?}"))?;

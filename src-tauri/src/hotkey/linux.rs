@@ -19,7 +19,7 @@
 //! follow-up adds a portal-based Wayland watcher that calls
 //! `org.freedesktop.portal.GlobalShortcuts` for press AND release.
 //! Until then, users on pure Wayland fall back to XWayland or set
-//! `BULBUL_FORCE_X11=1`.
+//! `SWARALIPI_FORCE_X11=1`.
 //!
 //! Keycodes hard-coded for US QWERTY (modifiers are layout-independent;
 //! the typing keys aren't — Phase 7 polish can add XKB-based lookup).
@@ -149,7 +149,7 @@ pub fn spawn_modifier_chord_watcher(tx: Sender<HotkeyEvent>, hotkey: ParsedHotke
                 crate::linux_env::emit_hotkey_status(
                     "none",
                     "Couldn't reach an X server to watch the keyboard. \
-                     Bind a system shortcut to Bulbul's CLI toggle instead."
+                     Bind a system shortcut to Swaralipi's CLI toggle instead."
                         .to_string(),
                 );
                 return;

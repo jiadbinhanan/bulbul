@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: GPL-3.0-only
-// Copyright (c) 2026 Bulbul contributors
+// Copyright (c) 2026 Swaralipi contributors
 
 //! Cross-platform model manager for on-device TinyASR packs.
 //!
@@ -761,7 +761,7 @@ mod tests {
 
     fn temp_dir(name: &str) -> PathBuf {
         let dir = std::env::temp_dir().join(format!(
-            "bulbul_mm_test_{}_{}_{}",
+            "swaralipi_mm_test_{}_{}_{}",
             name,
             std::process::id(),
             now_unix_secs()

@@ -15,7 +15,7 @@
 //! callers. When binding fails we emit a `linux-hotkey-status` event
 //! with backend "none" so the dashboard banner can point the user at
 //! the universal fallback: a DE-level custom shortcut running
-//! `bulbul --toggle-dictation` (see `cli_toggle_dictation` in lib.rs).
+//! `swaralipi --toggle-dictation` (see `cli_toggle_dictation` in lib.rs).
 //!
 //! Modifier-only chords (Ctrl+Win) are not representable as portal
 //! triggers — a trigger needs a real key. `preferred_trigger` is only
@@ -167,7 +167,7 @@ pub fn register(tx: Sender<HotkeyEvent>, dictation: ParsedHotkey, polish: Parsed
                     "none",
                     format!(
                         "The Wayland global-shortcut portal isn't available on this desktop \
-                         ({e}). Bind a system shortcut to Bulbul's CLI toggle instead.",
+                         ({e}). Bind a system shortcut to Swaralipi's CLI toggle instead.",
                     ),
                 );
             }
@@ -194,9 +194,9 @@ async fn run_session(
     let dictation_trigger = preferred_trigger(&dictation);
     let polish_trigger = preferred_trigger(&polish);
     let wanted = vec![
-        NewShortcut::new(ID_DICTATION, "Bulbul — hold to dictate")
+        NewShortcut::new(ID_DICTATION, "Swaralipi — hold to dictate")
             .preferred_trigger(dictation_trigger.as_deref()),
-        NewShortcut::new(ID_POLISH, "Bulbul — hold to dictate (polished rewrite)")
+        NewShortcut::new(ID_POLISH, "Swaralipi — hold to dictate (polished rewrite)")
             .preferred_trigger(polish_trigger.as_deref()),
     ];
 

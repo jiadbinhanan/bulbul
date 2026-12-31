@@ -1,8 +1,8 @@
 <p align="center">
-  <img src="src-tauri/icons/128x128@2x.png" alt="Bulbul" width="120" height="120" />
+  <img src="src-tauri/icons/128x128@2x.png" alt="Swaralipi" width="120" height="120" />
 </p>
 
-<h1 align="center">Bulbul</h1>
+<h1 align="center">Swaralipi</h1>
 
 <p align="center">
   <b>Free, open-source voice dictation for Windows, macOS, Linux, and Android.</b><br/>
@@ -10,8 +10,7 @@
 </p>
 
 <p align="center">
-  <a href="https://bulbultypes.xyz"><img alt="Website" src="https://img.shields.io/badge/website-bulbultypes.xyz-5ec8c0" /></a>
-  <a href="https://github.com/codedpool/bulbul/releases/latest"><img alt="Latest release" src="https://img.shields.io/github/v/release/codedpool/bulbul?color=5ec8c0&label=release" /></a>
+  <a href="https://github.com/jiadbinhanan/swaralipi/releases/latest"><img alt="Latest release" src="https://img.shields.io/github/v/release/jiadbinhanan/swaralipi?color=5ec8c0&label=release" /></a>
   <img alt="Platforms" src="https://img.shields.io/badge/platform-Windows%20%7C%20macOS%20%7C%20Linux%20%7C%20Android-4c8bf5" />
   <a href="LICENSE"><img alt="License: GPL-3.0" src="https://img.shields.io/badge/license-GPL--3.0-44b268" /></a>
   <img alt="Powered by Groq" src="https://img.shields.io/badge/powered%20by-Groq-f55036" />
@@ -23,7 +22,7 @@ https://github.com/user-attachments/assets/990cffb5-1178-4c29-b989-2835fd824e98
   <a href="https://youtu.be/-myjwDagJj8"><b>▶ Prefer YouTube? Watch the 2-minute demo →</b></a>
 </p>
 
-Bulbul talks directly to [Groq](https://groq.com) using your own API key — no Bulbul-owned server in between, no subscription, no usage caps beyond Groq's own free tier. Your dictation history, dictionary, snippets, and settings all live in a local SQLite file on your machine.
+Swaralipi talks directly to [Groq](https://groq.com) using your own API key — no Swaralipi-owned server in between, no subscription, no usage caps beyond Groq's own free tier. Your dictation history, dictionary, snippets, and settings all live in a local SQLite file on your machine.
 
 ---
 
@@ -32,31 +31,31 @@ Bulbul talks directly to [Groq](https://groq.com) using your own API key — no 
 **Windows** — PowerShell:
 
 ```powershell
-irm https://bulbultypes.xyz/install.ps1 | iex
+irm https://raw.githubusercontent.com/jiadbinhanan/swaralipi/main/install.ps1 | iex
 ```
 
 **macOS / Linux** — Terminal:
 
 ```bash
-curl -fsSL https://bulbultypes.xyz/install.sh | sh
+curl -fsSL https://raw.githubusercontent.com/jiadbinhanan/swaralipi/main/install-dev.sh | sh
 ```
 
-**Android** — download the `.apk` from the [latest release](https://github.com/codedpool/bulbul/releases/latest) and sideload it.
+**Android** — download the `.apk` from the [latest release](https://github.com/jiadbinhanan/swaralipi/releases/latest) and sideload it.
 
-Each installer pulls the latest release and verifies its minisign signature against the embedded public key before installing. Prefer to click? Grab any installer straight from [Releases](https://github.com/codedpool/bulbul/releases/latest) (Windows SmartScreen warns on first run — see the [SmartScreen FAQ](docs/SMARTSCREEN.md)).
+Each installer pulls the latest release and verifies its minisign signature against the embedded public key before installing. Prefer to click? Grab any installer straight from [Releases](https://github.com/jiadbinhanan/swaralipi/releases/latest) (Windows SmartScreen warns on first run — see the [SmartScreen FAQ](docs/SMARTSCREEN.md)).
 
 After install:
 
-1. **Open Bulbul** → paste your free [Groq API key](https://console.groq.com/keys) → pick a hotkey
+1. **Open Swaralipi** → paste your free [Groq API key](https://console.groq.com/keys) → pick a hotkey
 2. **Hold the hotkey anywhere. Speak. Release. Done.**
 
 The transcript types itself into whatever app has focus — your browser, VS Code, Word, a terminal, Slack, Cursor, anywhere.
 
 ---
 
-## Why Bulbul
+## Why Swaralipi
 
-| | Bulbul | Commercial alternatives |
+| | Swaralipi | Commercial alternatives |
 |---|---|---|
 | **Cost** | Free + your Groq key | Subscription |
 | **Open source** | Yes (GPL-3.0) | No |
@@ -75,7 +74,7 @@ The transcript types itself into whatever app has focus — your browser, VS Cod
 - **Polish hotkey**: a second hold-to-talk shortcut that forces Polished mode regardless of your global setting. Default `Shift+Alt+P`.
 - **Modifier-only hotkeys**: hold `Ctrl+Win` or `Alt+Win`. No letter needed.
 - **Per-app style**: pick a tone (Formal / Casual / Very Casual) per app category. The cleanup model adapts.
-- **Venue-aware**: Bulbul tells the cleanup model which app you're dictating into ("Windows Terminal" vs. "Outlook") so output formatting fits.
+- **Venue-aware**: Swaralipi tells the cleanup model which app you're dictating into ("Windows Terminal" vs. "Outlook") so output formatting fits.
 - **Bullet-list detection**: enumerate items aloud, get a markdown bullet list out.
 - **Dictionary**: word substitutions (e.g. "groq" → "Groq") that fire after cleanup.
 - **Snippets**: triggers that expand (e.g. "my email" → real email address).
@@ -83,7 +82,7 @@ The transcript types itself into whatever app has focus — your browser, VS Cod
 - **Tap to talk**: an alternative to holding the hotkey — one press starts recording, the next stops it.
 - **Mouse mode**: bind a mouse button (middle-click by default) to start and stop dictation, independent of any keyboard hotkey.
 - **Pill position** *(desktop)*: pin the floating overlay to the bottom-left, bottom-center, or bottom-right of the screen.
-- **Insights**: dictation history, voice profile, peak times, most-used words, and the corrections you make by hand after dictating — Bulbul learns from them and suggests Dictionary entries.
+- **Insights**: dictation history, voice profile, peak times, most-used words, and the corrections you make by hand after dictating — Swaralipi learns from them and suggests Dictionary entries.
 - **Scratchpad**: a standalone notes window with transforms applied to selections.
 - **Auto-update**: signed releases. The app silently downloads new versions in the background and applies on next quit.
 
@@ -92,8 +91,8 @@ The transcript types itself into whatever app has focus — your browser, VS Cod
 ## Privacy posture
 
 - **Your audio is sent to Groq** — that's how transcription works. Audio is processed under Groq's privacy policy ([review it before dictating sensitive content](https://groq.com/privacy-policy)).
-- **No Bulbul-owned server.** There is no backend storing your transcripts, hotkeys, or dictionary.
-- **All your dictation history lives locally** in `%APPDATA%\Bulbul\bulbul.db` (SQLite). Delete it anytime; back it up if you care.
+- **No Swaralipi-owned server.** There is no backend storing your transcripts, hotkeys, or dictionary.
+- **All your dictation history lives locally** in `%APPDATA%\Swaralipi\swaralipi.db` (SQLite). Delete it anytime; back it up if you care.
 - **Anonymous usage stats** (counts, durations, error categories) ship to a Supabase endpoint by default so the maintainer can see what's used and what breaks. **Never** your transcripts, audio, dictionary, or which app you're typing into. Off-toggle in **Settings → Privacy**.
 
 ---
@@ -111,57 +110,57 @@ The transcript types itself into whatever app has focus — your browser, VS Cod
 ### 🪟 Windows
 
 ```powershell
-irm https://bulbultypes.xyz/install.ps1 | iex
+irm https://raw.githubusercontent.com/jiadbinhanan/swaralipi/main/install.ps1 | iex
 ```
 
-Or download `Bulbul_x.y.z_x64-setup.exe` from [Releases](https://github.com/codedpool/bulbul/releases/latest) and run it (SmartScreen warns on first launch — see the [SmartScreen FAQ](docs/SMARTSCREEN.md)). Typing and "start with Windows" work out of the box.
+Or download `Swaralipi_x.y.z_x64-setup.exe` from [Releases](https://github.com/jiadbinhanan/swaralipi/releases/latest) and run it (SmartScreen warns on first launch — see the [SmartScreen FAQ](docs/SMARTSCREEN.md)). Typing and "start with Windows" work out of the box.
 
 ### 🍎 macOS
 
 ```bash
-curl -fsSL https://bulbultypes.xyz/install.sh | sh
+curl -fsSL https://raw.githubusercontent.com/jiadbinhanan/swaralipi/main/install-dev.sh | sh
 ```
 
 Universal build (Apple Silicon + Intel), macOS 11+. On first launch, grant two permissions in **System Settings → Privacy & Security**:
 
 - **Microphone** — to record your dictation.
-- **Accessibility** — so Bulbul can type into other apps and read which app is focused.
+- **Accessibility** — so Swaralipi can type into other apps and read which app is focused.
 
 If Accessibility stays greyed-out after you enable it, use the **Quit & Relaunch** button on the permission card (works around a stale macOS permission cache on ad-hoc-signed builds).
 
 ### 🐧 Linux
 
 ```bash
-curl -fsSL https://bulbultypes.xyz/install.sh | sh
+curl -fsSL https://raw.githubusercontent.com/jiadbinhanan/swaralipi/main/install-dev.sh | sh
 ```
 
 The installer picks the right package for your distro: **`.deb`** (Debian / Ubuntu / Mint), **`.rpm`** (Fedora / openSUSE), or **AppImage** everywhere else.
 
-- **Typing and hotkeys work on both X11 and Wayland.** Bulbul types through a kernel `uinput` virtual keyboard and reads the hotkey directly from the keyboard (evdev) — the one path GNOME Wayland can't block. The `.deb` and `.rpm` grant that access on install via a udev `uaccess` rule, so it works **immediately, with no logout/login**.
+- **Typing and hotkeys work on both X11 and Wayland.** Swaralipi types through a kernel `uinput` virtual keyboard and reads the hotkey directly from the keyboard (evdev) — the one path GNOME Wayland can't block. The `.deb` and `.rpm` grant that access on install via a udev `uaccess` rule, so it works **immediately, with no logout/login**.
 - **AppImage** (other distros) has no install step, so on Wayland it falls back to clipboard-paste until you grant `uinput` access yourself — the `.deb` / `.rpm` are the frictionless path.
-- **GNOME hides tray icons.** Install the *"AppIndicator and KStatusNotifierItem"* Shell extension to see Bulbul (and its teal "listening" tint) in the top bar — dictation works without it. KDE, XFCE, and Cinnamon show the tray natively.
+- **GNOME hides tray icons.** Install the *"AppIndicator and KStatusNotifierItem"* Shell extension to see Swaralipi (and its teal "listening" tint) in the top bar — dictation works without it. KDE, XFCE, and Cinnamon show the tray natively.
 - Verified on **Linux Mint** (X11), **Ubuntu** (Wayland), and **Fedora** (Wayland).
 
 ### 🤖 Android
 
-Grab the arm64 **`.apk`** (`Bulbul-android-arm64.apk`) from the [latest release](https://github.com/codedpool/bulbul/releases/latest) or [bulbultypes.xyz](https://bulbultypes.xyz), then install it one of three ways:
+Grab the arm64 **`.apk`** (`Swaralipi-android-arm64.apk`) from the [latest release](https://github.com/jiadbinhanan/swaralipi/releases/latest) or [github.com/jiadbinhanan/swaralipi](https://github.com/jiadbinhanan/swaralipi), then install it one of three ways:
 
 **1. ADB — recommended (no app blocking).** Play-attributed, so UPI apps like Paytm keep working inside dictation.
 
 ```sh
-adb install -i com.android.vending -r Bulbul-android-arm64.apk
+adb install -i com.android.vending -r Swaralipi-android-arm64.apk
 ```
 
 Enable **USB debugging** on the phone and connect it; run `adb devices` to confirm it appears, then run the command above (tip: drag the downloaded APK into the terminal to fill in its path). No `adb`? Grab the [SDK Platform-Tools](https://developer.android.com/tools/releases/platform-tools).
 
 **2. Direct APK — simplest.** No Play attribution, so some UPI apps (Paytm) may block it — fine for everything else. Temporarily pause **Play Protect**, then open the downloaded APK and install.
 
-**3. Split APKs Installer (SAI).** Install **Split APKs Installer (SAI)** from the Play Store, open it, pick the Bulbul APK, and follow the prompts.
+**3. Split APKs Installer (SAI).** Install **Split APKs Installer (SAI)** from the Play Store, open it, pick the Swaralipi APK, and follow the prompts.
 
 After installing:
 
 - A floating **bubble** rides above your keyboard — **hold or tap it** to dictate into any app.
-- A guided first-run setup walks you through granting **Microphone**, **Display over other apps** (the overlay bubble), and Bulbul's **Accessibility service**, with a live preview of each and a "try dictating" rehearsal before you land on the dashboard. With methods 2 and 3 (sideloaded), Android may block Accessibility until you open **App info → ⋮ → Allow restricted settings**; the ADB method avoids this.
+- A guided first-run setup walks you through granting **Microphone**, **Display over other apps** (the overlay bubble), and Swaralipi's **Accessibility service**, with a live preview of each and a "try dictating" rehearsal before you land on the dashboard. With methods 2 and 3 (sideloaded), Android may block Accessibility until you open **App info → ⋮ → Allow restricted settings**; the ADB method avoids this.
 - The transcript is injected straight into the focused text field — no clipboard round-trip, no paste toast.
 
 ---
@@ -170,7 +169,7 @@ After installing:
 
 ```text
    ┌──────────────┐  hold hotkey   ┌──────────┐    audio    ┌────────────┐
-   │  Anywhere    │ ─────────────▶│  Bulbul  │ ──────────▶│   Groq     │
+   │  Anywhere    │ ─────────────▶│ Swaralipi│ ──────────▶│   Groq     │
    │  you type    │                │ overlay  │             │  Whisper   │
    └──────────────┘ ◀── inject text└────┬─────┘ ◀── text  ──┴────────────┘
                                          │
@@ -193,8 +192,8 @@ The whole loop runs in 400–900ms on a decent connection. Groq is fast.
 ```bash
 # Prerequisites: Node 18+, Rust stable, and your platform's C toolchain
 # (MSVC Build Tools on Windows, Xcode CLT on macOS, webkit2gtk/gtk dev on Linux)
-git clone https://github.com/codedpool/bulbul.git
-cd bulbul
+git clone https://github.com/jiadbinhanan/swaralipi.git
+cd swaralipi
 npm install
 npm run tauri dev     # dev build with hot reload
 npm run tauri build   # production installer in src-tauri/target/release/bundle/
@@ -204,9 +203,9 @@ npm run tauri build   # production installer in src-tauri/target/release/bundle/
 
 ## Auto-update
 
-Once you're on v1.0.0 or later, Bulbul checks GitHub Releases every 6 hours, downloads new versions in the background, and shows a small banner inviting you to restart. Quitting from the tray installs immediately. Every update is signed with the maintainer's [minisign](https://jedisct1.github.io/minisign/) key — installers that don't match the embedded public key are rejected.
+Once you're on v1.0.0 or later, Swaralipi checks GitHub Releases every 6 hours, downloads new versions in the background, and shows a small banner inviting you to restart. Quitting from the tray installs immediately. Every update is signed with the maintainer's [minisign](https://jedisct1.github.io/minisign/) key — installers that don't match the embedded public key are rejected.
 
-If you forked Bulbul and ship your own builds, generate your own key with `npx tauri signer generate` and replace the `pubkey` in `src-tauri/tauri.conf.json`.
+If you forked Swaralipi and ship your own builds, generate your own key with `npx tauri signer generate` and replace the `pubkey` in `src-tauri/tauri.conf.json`.
 
 ---
 
@@ -221,13 +220,13 @@ See [CHANGELOG.md](CHANGELOG.md) for shipped versions.
 
 ## Contributing
 
-Bulbul is a solo project, but contributions are welcome. Open an issue first to discuss anything bigger than a small fix.
+Swaralipi is a solo project, but contributions are welcome. Open an issue first to discuss anything bigger than a small fix.
 
 ---
 
 ## License
 
-**[GPL-3.0](LICENSE)** — free and open-source. Use it, study it, modify it, share it. The one catch: if you distribute a modified version, you have to release your source under GPL-3.0 too. Keeps Bulbul open for everyone and stops it being quietly closed-up and resold.
+**[GPL-3.0](LICENSE)** — free and open-source. Use it, study it, modify it, share it. The one catch: if you distribute a modified version, you have to release your source under GPL-3.0 too. Keeps Swaralipi open for everyone and stops it being quietly closed-up and resold.
 
 Copyright © 2026 Romanch Roshan Singh.
 

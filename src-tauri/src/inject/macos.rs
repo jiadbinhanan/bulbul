@@ -23,7 +23,7 @@
 //!    holds exactly what we wrote (so the user can copy something
 //!    new mid-paste and we won't clobber it).
 //!
-//! Fallback: set `BULBUL_INJECT=osascript` in the environment to revert
+//! Fallback: set `SWARALIPI_INJECT=osascript` in the environment to revert
 //! to the prior AppleScript+System Events keystroke path. Keep around
 //! until enough testers confirm enigo works on every Mac we care about.
 //!
@@ -151,10 +151,10 @@ pub fn send_ctrl_c() -> Result<()> {
 /// Force-eager Enigo initialization. Onboarding calls this when the
 /// user reaches the Accessibility step so `Enigo::new`'s built-in
 /// `AXIsProcessTrustedWithOptions({prompt: true})` pops the native
-/// "Bulbul wants Accessibility" dialog inside the wizard rather than
-/// silently on first paste. Result: Bulbul appears in the Accessibility
+/// "Swaralipi wants Accessibility" dialog inside the wizard rather than
+/// silently on first paste. Result: Swaralipi appears in the Accessibility
 /// list at the moment the user is looking for it, instead of the user
-/// having to click `+` and browse to Bulbul.app.
+/// having to click `+` and browse to Swaralipi.app.
 ///
 /// Idempotent — subsequent calls hit the cached OnceLock and short-
 /// circuit. Retry-friendly — a failed prime (permission not granted
@@ -166,7 +166,7 @@ pub fn prime_enigo() -> Result<()> {
 // ----- Keystroke synthesis -------------------------------------------------
 
 /// Dispatch a Cmd+<vkey> chord. Defaults to the enigo (CGEvent) path;
-/// users can opt into the legacy osascript path with `BULBUL_INJECT=osascript`.
+/// users can opt into the legacy osascript path with `SWARALIPI_INJECT=osascript`.
 fn send_cmd(vkey: u16) -> Result<()> {
     if use_osascript_fallback() {
         let letter = match vkey {
@@ -180,7 +180,8 @@ fn send_cmd(vkey: u16) -> Result<()> {
 }
 
 fn use_osascript_fallback() -> bool {
-    std::env::var("BULBUL_INJECT")
+    std::env::var("SWARALIPI_INJECT")
+        .or_else(|_| std::env::var("BULBUL_INJECT"))
         .map(|v| v.eq_ignore_ascii_case("osascript"))
         .unwrap_or(false)
 }
@@ -226,11 +227,11 @@ fn send_cmd_enigo(vkey: u16) -> Result<()> {
 }
 
 /// Drive `osascript` to send a single ⌘+key keystroke through System
-/// Events. Legacy path kept as opt-in via `BULBUL_INJECT=osascript` for
+/// Events. Legacy path kept as opt-in via `SWARALIPI_INJECT=osascript` for
 /// any Mac where the enigo CGEvent path silently no-ops. Requires the
 /// `NSAppleEventsUsageDescription` Info.plist key so TCC doesn't block
 /// the AppleEvent send — the first call from a fresh install triggers
-/// the "Bulbul wants to control System Events" prompt.
+/// the "Swaralipi wants to control System Events" prompt.
 fn run_cmd_keystroke_osascript(key: &str) -> Result<()> {
     let script = format!(
         "tell application \"System Events\" to keystroke \"{key}\" using command down"
@@ -247,7 +248,7 @@ fn run_cmd_keystroke_osascript(key: &str) -> Result<()> {
 
 // ----- NSPasteboard helpers ------------------------------------------------
 //
-// Bulbul uses NSPasteboard directly (rather than arboard) on Mac so the
+// Swaralipi uses NSPasteboard directly (rather than arboard) on Mac so the
 // dictation write can declare transient/concealed/auto-generated
 // pasteboard types. Clipboard managers honor these UTIs as a "skip
 // recording this entry" hint, so the user's history doesn't fill up

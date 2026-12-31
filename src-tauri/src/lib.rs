@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-only
 // Copyright (c) 2026 Romanch Roshan Singh
 
-//! Bulbul library entry point.
+//! Swaralipi library entry point.
 //!
 //! The crate compiles for desktop (Windows/macOS/Linux) AND for mobile
 //! (Android — iOS later). The two paths share very little beyond the

@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-only
 // Copyright (c) 2026 Romanch Roshan Singh
 
-// Bulbul's accessibility service. Two jobs:
+// Swaralipi's accessibility service. Two jobs:
 //
 //   1. Decide when the floating bubble should be on screen — the rule
 //      is: the soft keyboard (IME) is up AND the focused field is an
@@ -21,7 +21,7 @@
 // post-injection window, so the cost is paid only right after a
 // dictation, never continuously.
 
-package com.bulbul.app
+package com.swaralipi.app
 
 import android.accessibilityservice.AccessibilityService
 import android.os.Handler
@@ -32,7 +32,7 @@ import android.view.accessibility.AccessibilityEvent
 import android.view.accessibility.AccessibilityNodeInfo
 import android.view.accessibility.AccessibilityWindowInfo
 
-class BulbulAccessibilityService : AccessibilityService() {
+class SwaralipiAccessibilityService : AccessibilityService() {
 
     /// Tracks whether we last asked the foreground service to be up.
     /// Lets us skip redundant start/stop calls (which would otherwise
@@ -57,17 +57,17 @@ class BulbulAccessibilityService : AccessibilityService() {
     private val hideRunnable = Runnable {
         if (bubbleRequested) {
             Log.d(TAG, "hide grace expired — stopping foreground service")
-            BulbulForegroundService.stop(this)
+            SwaralipiForegroundService.stop(this)
             bubbleRequested = false
         }
     }
 
     override fun onServiceConnected() {
         super.onServiceConnected()
-        Log.i(TAG, "Bulbul accessibility service connected")
+        Log.i(TAG, "Swaralipi accessibility service connected")
         instance = this
         TextInjector.bind(this)
-        // Initial evaluation — if the user enables Bulbul while
+        // Initial evaluation — if the user enables Swaralipi while
         // they're already in a text field with the keyboard up, we
         // need to bring the bubble up without waiting for a new event.
         reevaluateBubble()
@@ -81,7 +81,7 @@ class BulbulAccessibilityService : AccessibilityService() {
         // further ability to react if we wait).
         handler.removeCallbacks(hideRunnable)
         if (bubbleRequested) {
-            BulbulForegroundService.stop(this)
+            SwaralipiForegroundService.stop(this)
             bubbleRequested = false
         }
         return super.onUnbind(intent)
@@ -207,7 +207,7 @@ class BulbulAccessibilityService : AccessibilityService() {
             handler.removeCallbacks(hideRunnable)
             if (!bubbleRequested) {
                 Log.d(TAG, "showing bubble — IME up + editable focus in another app")
-                BulbulForegroundService.start(this)
+                SwaralipiForegroundService.start(this)
                 bubbleRequested = true
             }
         } else {
@@ -221,7 +221,7 @@ class BulbulAccessibilityService : AccessibilityService() {
     }
 
     /// Bubble should be visible whenever the IME (soft keyboard) is on
-    /// screen — in any app, including Bulbul's own scratchpad.
+    /// screen — in any app, including Swaralipi's own scratchpad.
     ///
     /// We used to also require findFocus(FOCUS_INPUT) to return an
     /// editable node, but on many devices/IMEs findFocus returns null
@@ -229,7 +229,7 @@ class BulbulAccessibilityService : AccessibilityService() {
     /// never appeared at all. The IME being up is already the signal
     /// that the user is in a text context.
     ///
-    /// We also used to hide over Bulbul's own package, but that blocked
+    /// We also used to hide over Swaralipi's own package, but that blocked
     /// dictation into the in-app scratchpad — the one place users most
     /// expect the same bubble. So the bubble now shows over our own app
     /// too; the injector appends into whatever field is focused.
@@ -246,9 +246,9 @@ class BulbulAccessibilityService : AccessibilityService() {
     /// top of the very field the user was trying to type into. Stays down
     /// until the wizard's own "Done" screen calls complete_onboarding.
     private fun shouldShowBubble(): Boolean {
-        return isImeVisible() && !passwordFocused && !BulbulConfig.isSnoozed(this) &&
-            BulbulConfig.onboardingCompleted(this) &&
-            BulbulConfig.floatingBubbleEnabled(this)
+        return isImeVisible() && !passwordFocused && !SwaralipiConfig.isSnoozed(this) &&
+            SwaralipiConfig.onboardingCompleted(this) &&
+            SwaralipiConfig.floatingBubbleEnabled(this)
     }
 
     /// Called by the foreground service when the user snoozes: forget that
@@ -272,9 +272,9 @@ class BulbulAccessibilityService : AccessibilityService() {
     }
 
     companion object {
-        private const val TAG = "BulbulA11y"
+        private const val TAG = "SwaralipiA11y"
 
-        /// The last real foreground-app package (not Bulbul, the IME, or
+        /// The last real foreground-app package (not Swaralipi, the IME, or
         /// system UI). Read by the foreground service at record time to tag
         /// the dictation with its target app. Volatile: written on the
         /// a11y thread, read on the recorder thread.
@@ -283,7 +283,7 @@ class BulbulAccessibilityService : AccessibilityService() {
 
         /// Live instance, so the foreground service can notify us of a snooze.
         @Volatile
-        private var instance: BulbulAccessibilityService? = null
+        private var instance: SwaralipiAccessibilityService? = null
 
         /// CorrectionWatcher → a11y service hook: bracket the live
         /// TYPE_VIEW_TEXT_CHANGED subscription around a single watch's

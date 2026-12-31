@@ -12,7 +12,7 @@
 //! Start menu pops — pasting the dictated text into the search field.
 //!
 //! `WH_KEYBOARD_LL` lets us intercept keystrokes upstream of Windows's
-//! shell. While a Bulbul chord is "engaged," we drop the chord-modifier
+//! shell. While a Swaralipi chord is "engaged," we drop the chord-modifier
 //! events (`LRESULT(1)`) so the shell never sees them. Windows literally
 //! has no record of the Win press in a form that could trigger tap
 //! detection. After the user lifts the chord, we sync Windows's key
@@ -140,7 +140,7 @@ pub fn install(tx: Sender<HotkeyEvent>) {
         return;
     }
     thread::Builder::new()
-        .name("bulbul-kbd-hook".into())
+        .name("swaralipi-kbd-hook".into())
         .spawn(|| unsafe { hook_thread_main() })
         .expect("spawn keyboard hook thread");
 }
@@ -304,7 +304,7 @@ fn emit_hotkey_health(ok: bool) {
             "hotkey-status",
             serde_json::json!({
                 "ok": ok,
-                "detail": "Bulbul couldn't install the Windows keyboard hook your dictation hotkey relies on — it may be blocked by security software or a keyboard utility.",
+                "detail": "Swaralipi couldn't install the Windows keyboard hook your dictation hotkey relies on — it may be blocked by security software or a keyboard utility.",
             }),
         );
     }

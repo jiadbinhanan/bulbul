@@ -21,7 +21,7 @@
 //   - Anon id is a durable v4 UUID in SharedPreferences; clearing it (or the
 //     app's data) mints a fresh identity.
 
-package com.bulbul.app
+package com.swaralipi.app
 
 import android.content.Context
 import android.util.Log
@@ -33,7 +33,7 @@ import java.util.UUID
 import kotlin.concurrent.thread
 
 object Telemetry {
-    private const val TAG = "BulbulTelemetry"
+    private const val TAG = "SwaralipiTelemetry"
 
     // Public infrastructure, not secrets — the events table is INSERT-only
     // RLS for the anon role, so this key can only add rows. Same values as
@@ -41,17 +41,17 @@ object Telemetry {
     private const val PROJECT_URL = "https://mpzuaarkdhdykpbkgyrs.supabase.co"
     private const val PUBLISHABLE_KEY = "sb_publishable_rGLwve2RSBeHG7mZRXYgSw_YUeJcF0x"
 
-    private const val PREFS = "bulbul_telemetry"
+    private const val PREFS = "swaralipi_telemetry"
     private const val ANON_ID = "anon_id"
 
     /// Enqueue-and-send one event, if telemetry is enabled. Posts a single
     /// event per call (dictations are infrequent enough that batching isn't
     /// worth the complexity). Off the main thread; best-effort.
     fun track(context: Context, eventName: String, props: JSONObject) {
-        if (!BulbulConfig.telemetryEnabled(context)) return
+        if (!SwaralipiConfig.telemetryEnabled(context)) return
         val anon = anonId(context)
         val version = appVersion(context)
-        thread(name = "BulbulTelemetry", isDaemon = true) {
+        thread(name = "SwaralipiTelemetry", isDaemon = true) {
             try {
                 val event = JSONObject().apply {
                     put("anon_id", anon)

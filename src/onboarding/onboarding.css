@@ -655,7 +655,36 @@ html.platform-android .onb-step-body {
   gap: 10px;
   flex: 1;
   min-height: 0;
-  overflow: hidden;
+  overflow-y: auto;
+  overflow-x: hidden;
+  -webkit-overflow-scrolling: touch;
+  touch-action: pan-y;
+  padding-bottom: 12px;
+}
+
+/* When the Android soft keyboard is open (html.ime-open set from MainActivity's
+   WindowInsetsCompat.Type.ime() listener), allow smooth scrolling and tuck away
+   purely decorative hero/recap artwork so API key & WebDAV credential inputs
+   always stay comfortably visible right above the keyboard. */
+html.platform-android.ime-open .onb-top {
+  padding-top: max(36px, calc(env(safe-area-inset-top) + 10px));
+  padding-bottom: 8px;
+}
+html.platform-android.ime-open .onb-page {
+  padding-top: 10px;
+  overflow-y: auto;
+  -webkit-overflow-scrolling: touch;
+  touch-action: pan-y;
+}
+html.platform-android.ime-open .onb-step-body .onb-hero-frame,
+html.platform-android.ime-open .onb-step-body .onb-recap-frame,
+html.platform-android.ime-open .onb-step-body .onb-video-block {
+  display: none;
+}
+html.platform-android.ime-open .onb-step-body input,
+html.platform-android.ime-open .onb-step-body textarea {
+  scroll-margin-top: 24px;
+  scroll-margin-bottom: 24px;
 }
 /* The groq/language hero image already renders at a sane natural height
    (landscape source art, width:100% / height:auto) — it just needs to be
@@ -851,7 +880,7 @@ html.platform-android .onb-actions-center .onb-btn.primary {
 }
 
 /* Matches the REAL Android floating bubble's own drawing code
-   (BubbleView.onDraw in BulbulForegroundService.kt) exactly, not an
+   (BubbleView.onDraw in SwaralipiForegroundService.kt) exactly, not an
    approximation: a black rounded-SQUARE tile — corner radius is 26% of
    the tile's own width (TILE_CORNER_FRACTION), not a circle — with the
    gold bird bitmap centered at 56% of the tile (BIRD_TILE_FRACTION).
@@ -913,7 +942,7 @@ html.platform-android .onb-actions-center .onb-btn.primary {
 }
 
 /* Matches the REAL Android bubble exactly (BubbleView in
-   BulbulForegroundService.kt): a black rounded-square tile (26% corner
+   SwaralipiForegroundService.kt): a black rounded-square tile (26% corner
    radius) with the gold bird bitmap always visible at 56% — the real
    bubble never swaps the icon for a waveform. The only thing that
    changes while recording is a pulsing RED ring around the tile
@@ -1584,7 +1613,7 @@ html.platform-android .onb-actions-center .onb-btn.primary {
      + telemetry row all fit closer to the fold at default window
      height. Same easing pass we did on the Welcome step. */
   padding-top: 2vh;
-  /* Bottom padding has to clear the sticky Open Bulbul bar (~72 px
+  /* Bottom padding has to clear the sticky Open Swaralipi bar (~72 px
      tall) AND give the user enough scrollable room to see the last
      line of the telemetry hint after scroll. 140 px is the smallest
      value that survives both default and minimum window heights. */

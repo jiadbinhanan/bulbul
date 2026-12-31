@@ -16,12 +16,12 @@ export default function InsightsView() {
       <header className="page-header">
         <h1>Insights</h1>
         <p className="muted small">
-          See how you actually use Bulbul — pace, fixes, where you spend your words, and what your dictation voice looks like over time.
+          See how you actually use Swaralipi — pace, fixes, where you spend your words, and what your dictation voice looks like over time.
         </p>
       </header>
 
       <FeatureHero
-        dismissKey="bulbul.insights.hero.dismissed"
+        dismissKey="swaralipi.insights.hero.dismissed"
         title={<>Your dictation habit, <em>mapped over time.</em></>}
         blurb="Streaks, word counts, and how your voice changes app to app — all from dictations you've already made."
         image={featureInsightsImg}
@@ -74,7 +74,7 @@ function CorrectionsTab() {
       }
     }
     load();
-    const un = listen("bulbul-status", (e) => {
+    const un = listen("swaralipi-status", (e) => {
       if (e.payload.state === "done") load();
     });
     return () => { mounted = false; un.then((f) => f()); };
@@ -84,7 +84,7 @@ function CorrectionsTab() {
   if (!rows || rows.length === 0) {
     return (
       <div className="insights-empty">
-        <p>No corrections yet. When you edit what Bulbul typed, your fixes land here — and recurring single-word ones become Dictionary suggestions.</p>
+        <p>No corrections yet. When you edit what Swaralipi typed, your fixes land here — and recurring single-word ones become Dictionary suggestions.</p>
       </div>
     );
   }
@@ -92,7 +92,7 @@ function CorrectionsTab() {
   return (
     <div className="corrections-list">
       <p className="muted small corrections-intro">
-        Edits you made to Bulbul's output. Recurring single-word fixes are offered as Dictionary suggestions.
+        Edits you made to Swaralipi's output. Recurring single-word fixes are offered as Dictionary suggestions.
       </p>
       {rows.map((c, i) => (
         <div className="correction-row" key={i}>
@@ -131,7 +131,7 @@ function UsageTab() {
       }
     }
     load();
-    const un = listen("bulbul-status", (e) => {
+    const un = listen("swaralipi-status", (e) => {
       if (e.payload.state === "done") load();
     });
     return () => { mounted = false; un.then((f) => f()); };
@@ -152,7 +152,7 @@ function UsageTab() {
       </div>
 
       <div className="insight-card card-fixes">
-        <div className="card-label">Fixes made by Bulbul</div>
+        <div className="card-label">Fixes made by Swaralipi</div>
         <div className="card-value-big">{formatNumber(stats.total_fixes)}</div>
         <div className="card-breakdown">
           <div className="breakdown-row">

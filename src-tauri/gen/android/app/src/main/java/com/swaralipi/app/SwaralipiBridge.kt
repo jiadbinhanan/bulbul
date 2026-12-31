@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-only
 // Copyright (c) 2026 Romanch Roshan Singh
 
-package com.bulbul.app
+package com.swaralipi.app
 
 import android.util.Log
 import org.json.JSONArray
@@ -114,18 +114,18 @@ data class ContextModeItem(
 
 /**
  * JNI Bridge connecting Android services (InputMethodService, ForegroundService)
- * directly to the unified Bulbul Rust Core (SQLite, Ogg Opus encoder, TinyASR live streaming,
+ * directly to the unified Swaralipi Rust Core (SQLite, Ogg Opus encoder, TinyASR live streaming,
  * Gemini/Groq/Cerebras, WebDAV sync).
  */
-object BulbulBridge {
-    private const val TAG = "BulbulBridge"
+object SwaralipiBridge {
+    private const val TAG = "SwaralipiBridge"
 
     init {
         try {
-            System.loadLibrary("bulbul_lib")
-            Log.i(TAG, "Native library bulbul_lib loaded successfully")
+            System.loadLibrary("swaralipi_lib")
+            Log.i(TAG, "Native library swaralipi_lib loaded successfully")
         } catch (t: Throwable) {
-            Log.e(TAG, "Failed to load native library bulbul_lib", t)
+            Log.e(TAG, "Failed to load native library swaralipi_lib", t)
         }
     }
 
@@ -134,7 +134,7 @@ object BulbulBridge {
 
     fun ensureInitialized(context: android.content.Context) {
         try {
-            val dir = BulbulConfig.dataDir(context)
+            val dir = SwaralipiConfig.dataDir(context)
             initDataDir(dir.absolutePath)
         } catch (t: Throwable) {
             Log.e(TAG, "Failed to initDataDir", t)

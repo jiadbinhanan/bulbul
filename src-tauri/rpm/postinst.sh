@@ -1,5 +1,5 @@
 #!/bin/sh
-# RPM counterpart of deb/postinst.sh. Grants Bulbul the input-device
+# RPM counterpart of deb/postinst.sh. Grants Swaralipi the input-device
 # access it needs on Wayland (and on X11, where the in-process
 # XTEST/clipboard path doesn't reliably deliver), so hold-to-talk and
 # typing into other apps work on Fedora/openSUSE the same way they do on
@@ -15,7 +15,7 @@
 # session if the trigger races.
 set -e
 
-RULE=/etc/udev/rules.d/70-bulbul-uinput.rules
+RULE=/etc/udev/rules.d/70-swaralipi-uinput.rules
 
 # 1. udev rule. TAG+="uaccess" makes systemd-logind grant the user of the
 #    ACTIVE session an ACL on /dev/uinput immediately — no group, no
@@ -59,7 +59,7 @@ fi
 
 # 4. Make it effective RIGHT NOW: load the module, reload+trigger the
 #    rules so logind applies the uaccess ACL to the live node, and settle
-#    so the ACL lands before Bulbul first probes /dev/uinput.
+#    so the ACL lands before Swaralipi first probes /dev/uinput.
 modprobe uinput 2>/dev/null || true
 udevadm control --reload-rules 2>/dev/null || true
 udevadm trigger --subsystem-match=misc --attr-match=name=uinput 2>/dev/null \

@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: GPL-3.0-only
-// Copyright (c) 2026 Bulbul contributors
+// Copyright (c) 2026 Swaralipi contributors
 
 //! Pure-Rust on-device speech recognition wrapper over `dkaraush/tinyasr`.
 //!
@@ -645,7 +645,7 @@ pub fn ensure_loaded(pack_id: &str) -> Result<Arc<tinyasr::Models>> {
 /// - Strips spurious standalone mid-sentence ASCII periods emitted directly after
 ///   Bengali characters during brief pauses (`"তারপরে. ইমেজ"` -> `"তারপরে ইমেজ"`),
 ///   while preserving ellipses (`"..."`), decimals (`"3.14"`), and English identifiers
-///   (`"Next.js"`, `"bulbul.exe"`).
+///   (`"Next.js"`, `"swaralipi.exe"`).
 pub fn normalize_bengali_punctuation(text: &str) -> String {
     if !text.contains('।') && !text.contains('.') {
         return text.to_string();
@@ -939,8 +939,8 @@ mod tests {
             "এখানে কাজ হচ্ছে। সত্যি। শেষ। অপেক্ষা... 3.14"
         );
         assert_eq!(
-            normalize_bengali_punctuation("তারপরে. ইমেজ আর. যখন Next.js ও bulbul.exe 3.14"),
-            "তারপরে ইমেজ আর যখন Next.js ও bulbul.exe 3.14"
+            normalize_bengali_punctuation("তারপরে. ইমেজ আর. যখন Next.js ও swaralipi.exe 3.14"),
+            "তারপরে ইমেজ আর যখন Next.js ও swaralipi.exe 3.14"
         );
     }
 

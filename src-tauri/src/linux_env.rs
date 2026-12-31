@@ -6,7 +6,7 @@
 //! One place that answers "what kind of Linux is this?" so the hotkey,
 //! inject, and overlay code stop making their own guesses:
 //!
-//!   - Wayland vs X11 session (honoring the BULBUL_FORCE_X11 escape
+//!   - Wayland vs X11 session (honoring the SWARALIPI_FORCE_X11 escape
 //!     hatch that the hotkey watcher already documented)
 //!   - desktop environment (GNOME needs special-casing for tray icons
 //!     and keystroke tools)
@@ -39,7 +39,7 @@ static LAST_STATUS: Mutex<Option<(String, String)>> = Mutex::new(None);
 /// RemoteDesktop portal is confirmed working.
 static LAST_PASTE_STATUS: Mutex<Option<(String, String)>> = Mutex::new(None);
 
-/// Register Bulbul's app id with xdg-desktop-portal exactly once per
+/// Register Swaralipi's app id with xdg-desktop-portal exactly once per
 /// process. Without this, GNOME's portal rejects GlobalShortcuts +
 /// RemoteDesktop requests with "an app id is required" (the error the
 /// Wayland tester hit). Best-effort: pre-1.17 portals lack the Registry
@@ -50,7 +50,7 @@ static LAST_PASTE_STATUS: Mutex<Option<(String, String)>> = Mutex::new(None);
 pub async fn ensure_host_app_registered() {
     static ONCE: tokio::sync::OnceCell<()> = tokio::sync::OnceCell::const_new();
     ONCE.get_or_init(|| async {
-        match ashpd::AppID::try_from("com.bulbul.app") {
+        match ashpd::AppID::try_from("com.swaralipi.app") {
             Ok(id) => {
                 if let Err(e) = ashpd::register_host_app(id).await {
                     tracing::debug!("register_host_app failed (old portal?): {e}");
@@ -66,10 +66,12 @@ pub fn set_app_handle(handle: AppHandle) {
     let _ = APP_HANDLE.set(handle);
 }
 
-/// True when running inside a Wayland session. BULBUL_FORCE_X11=1
+/// True when running inside a Wayland session. SWARALIPI_FORCE_X11=1 (or legacy BULBUL_FORCE_X11=1)
 /// forces the X11/XWayland paths everywhere for debugging.
 pub fn is_wayland() -> bool {
-    if std::env::var_os("BULBUL_FORCE_X11").is_some_and(|v| v == "1") {
+    if std::env::var_os("SWARALIPI_FORCE_X11").is_some_and(|v| v == "1")
+        || std::env::var_os("BULBUL_FORCE_X11").is_some_and(|v| v == "1")
+    {
         return false;
     }
     std::env::var_os("WAYLAND_DISPLAY").is_some()
@@ -91,7 +93,7 @@ pub fn is_gnome() -> bool {
 }
 
 /// Is a StatusNotifierItem host live on the session bus? True means the
-/// system tray can actually show Bulbul's icon right now — KDE/XFCE do it
+/// system tray can actually show Swaralipi's icon right now — KDE/XFCE do it
 /// natively, GNOME only once the "AppIndicator and KStatusNotifierItem"
 /// Shell extension is installed. Two uses:
 ///   (a) suppress the "install the tray extension" banner tip when the
@@ -191,7 +193,7 @@ pub fn emit_paste_status(backend: &str, detail: String) {
 /// Command-invoked from the dashboard on Linux only.
 pub fn support_info() -> serde_json::Value {
     let wayland = is_wayland();
-    // Prefer a signal over `bulbul --toggle-dictation`: the CLI form
+    // Prefer a signal over `swaralipi --toggle-dictation`: the CLI form
     // launches a whole second webview process on every press (~hundreds
     // of ms of lag, and GNOME steals focus to the launching process,
     // yanking it off the text box). SIGUSR2 hits the already-running
@@ -200,7 +202,7 @@ pub fn support_info() -> serde_json::Value {
     let exe_name = std::env::current_exe()
         .ok()
         .and_then(|p| p.file_name().map(|n| n.to_string_lossy().into_owned()))
-        .unwrap_or_else(|| "bulbul".into());
+        .unwrap_or_else(|| "swaralipi".into());
     let toggle_command = format!("pkill -USR2 {exe_name}");
     let (hotkey_backend, hotkey_detail) = LAST_STATUS
         .lock()
@@ -228,7 +230,7 @@ pub fn support_info() -> serde_json::Value {
         // the user is in the group on disk but their session predates it,
         // so one logout/login finishes the setup.
         "uinput_grant_installed":
-            std::path::Path::new("/etc/udev/rules.d/70-bulbul-uinput.rules").exists(),
+            std::path::Path::new("/etc/udev/rules.d/70-swaralipi-uinput.rules").exists(),
         "wtype": which("wtype"),
         // wtype can't type on Mutter even when installed.
         "wtype_usable": which("wtype") && !gnome,

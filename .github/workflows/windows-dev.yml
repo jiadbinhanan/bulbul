@@ -64,11 +64,11 @@ jobs:
           TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
         with:
           tagName: windows-dev
-          releaseName: 'Bulbul Windows Build'
+          releaseName: 'Swaralipi Windows Build'
           releaseBody: |
-            Automated Windows build of Bulbul (run #${{ github.run_number }}).
+            Automated Windows build of Swaralipi (run #${{ github.run_number }}).
 
-            Run the `.exe` NSIS installer below to upgrade an existing installation in place — your settings, API keys, history DB, and downloaded local TinyASR models under `%APPDATA%\Bulbul` are preserved automatically.
+            Run the `.exe` NSIS installer below to upgrade an existing installation in place — your settings, API keys, history DB, and downloaded local TinyASR models under `%APPDATA%\Swaralipi` are preserved automatically.
           releaseDraft: false
           prerelease: true
           includeUpdaterJson: ${{ steps.prep.outputs.include_updater == 'true' }}
@@ -77,7 +77,7 @@ jobs:
         uses: actions/upload-artifact@v4
         if: always()
         with:
-          name: Bulbul-Windows-Setup
+          name: Swaralipi-Windows-Setup
           path: |
             src-tauri/target/release/bundle/nsis/*.exe
             src-tauri/target/release/bundle/msi/*.msi

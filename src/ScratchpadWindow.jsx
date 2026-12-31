@@ -316,7 +316,7 @@ export default function ScratchpadWindow() {
           {activeId == null ? (
             <div className="sp-empty">
               <h2>For quick thoughts you want to come back to</h2>
-              <p>Click "New note" to start. Bulbul saves automatically.</p>
+              <p>Click "New note" to start. Swaralipi saves automatically.</p>
               <button className="sp-cta" onClick={startNewNote}>
                 Start new note
               </button>

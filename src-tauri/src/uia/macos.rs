@@ -3,7 +3,7 @@
 
 //! macOS focused-element reader via AXUIElement.
 //!
-//! Powers the correction-memory watcher (`correction.rs`). After Bulbul
+//! Powers the correction-memory watcher (`correction.rs`). After Swaralipi
 //! pastes text, the watcher snapshots the focused field, polls it for
 //! ~12 seconds while the user edits, and diffs the result to learn
 //! corrections.
@@ -127,7 +127,7 @@ impl Reader {
 
     /// Re-read the same element captured earlier, regardless of
     /// where focus has since moved. The watcher uses this to notice
-    /// edits the user makes after Bulbul's paste.
+    /// edits the user makes after Swaralipi's paste.
     pub fn read_element_text(&self, element: &ElementHandle) -> Option<String> {
         read_attribute_as_string(element.inner, kAXValueAttribute)
             .or_else(|| read_attribute_as_string(element.inner, kAXSelectedTextAttribute))

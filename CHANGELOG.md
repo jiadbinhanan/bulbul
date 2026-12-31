@@ -2,6 +2,17 @@
 
 All notable changes to Bulbul are tracked here. Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/); versions follow [Semantic Versioning](https://semver.org/).
 
+## [2.0.0] - 2026-12-31
+
+### Changed
+- Full rebrand from Bulbul to **Swaralipi** (স্বরলিপি): binary (swaralipi.exe / swaralipi), library (swaralipi_lib), Android package (com.swaralipi.app), Kotlin services, 17 JNI symbols, desktop/tray/Android/web icons, social preview banner, all 5 onboarding illustrations, IPC events (swaralipi-status, swaralipi-focused-insert), storage keys, scripts, and CI/CD workflows targeting jiadbinhanan/swaralipi.
+- Dynamic app version display in **Settings → About** (@tauri-apps/api/app getVersion()).
+- Removed obsolete ulbultypes.xyz domain and email references (no custom domain/email configured yet).
+
+### Fixed
+- **Android onboarding & credential soft-keyboard overlap:** Added WindowInsetsCompat.Type.ime() handling in MainActivity.kt (root content bottom padding + --android-ime-inset + html.ime-open), scrollable .onb-step-body, tucked decorative artwork when IME is open, and automatic ocusin scrollIntoView() so API-key and WebDAV inputs never hide behind the soft keyboard.
+- **Zero-data-loss desktop migration:** On first launch after upgrading from v1.x, Swaralipi automatically copies config.json, ulbul.db (+ -wal/-shm → swaralipi.db), ecordings/, models/ (~38 MB TinyASR pack), model_registry.json, model_chain.json, and 	elemetry_id from %APPDATA%\Bulbul to %APPDATA%\Swaralipi, and cleans up the stale Bulbul Windows Run autostart registry value.
+
 ## [Unreleased]
 
 ## [1.2.2] — 2026-09-26
@@ -93,7 +104,7 @@ A cross-platform polish release ahead of the public launch. Everything from the 
 
 ### Contributors
 
-- [@Pskuntal1248](https://github.com/Pskuntal1248) (Parth singh) — macOS window-chrome polish: re-enabling native maximize (main window only, keeping the scratchpad guarded), relocating the sidebar and theme toggles to floating corner buttons that survive collapse and maximize, native fullscreen detection, and scroll-bounce containment. Verified on real Mac hardware. ([#3](https://github.com/codedpool/bulbul/pull/3))
+- [@Pskuntal1248](https://github.com/Pskuntal1248) (Parth singh) — macOS window-chrome polish: re-enabling native maximize (main window only, keeping the scratchpad guarded), relocating the sidebar and theme toggles to floating corner buttons that survive collapse and maximize, native fullscreen detection, and scroll-bounce containment. Verified on real Mac hardware. ([#3](https://github.com/jiadbinhanan/swaralipi/pull/3))
 
 ## [1.1.0] — 2026-07-18
 
@@ -123,7 +134,7 @@ One codebase, four platforms: this release brings Bulbul to **macOS**, **Linux**
 
 ### Contributors
 
-- [@Pskuntal1248](https://github.com/Pskuntal1248) (Parth singh) — macOS paste-keystroke hardening (switching the Cmd+V path from CGEvent to AppleScript via System Events, which delivers reliably on macOS Tahoe where the CGEvent path could silently no-op) and per-platform transform-slot bindings (Cmd+1..9 on macOS in place of Alt+1..9, which on Mac would globally capture the special-character chords ¡™£¢∞§¶•ª). Verified end-to-end on real Tahoe hardware. ([#1](https://github.com/codedpool/bulbul/pull/1))
+- [@Pskuntal1248](https://github.com/Pskuntal1248) (Parth singh) — macOS paste-keystroke hardening (switching the Cmd+V path from CGEvent to AppleScript via System Events, which delivers reliably on macOS Tahoe where the CGEvent path could silently no-op) and per-platform transform-slot bindings (Cmd+1..9 on macOS in place of Alt+1..9, which on Mac would globally capture the special-character chords ¡™£¢∞§¶•ª). Verified end-to-end on real Tahoe hardware. ([#1](https://github.com/jiadbinhanan/swaralipi/pull/1))
 
 ## [1.0.1] — 2026-07-02
 
@@ -206,11 +217,11 @@ The first public release. Everything below is in the box.
 - **Local SQLite** — dictation history, dictionary, snippets, transforms, notes all in `%APPDATA%\Bulbul\bulbul.db`
 - **Anonymous usage telemetry** — opt-out — counts, durations, error categories, mode and language. Never your transcripts, audio, dictionary, or the foreground app name. Toggleable in Settings → Privacy
 
-[Unreleased]: https://github.com/codedpool/bulbul/compare/v1.2.2...HEAD
-[1.2.2]: https://github.com/codedpool/bulbul/releases/tag/v1.2.2
-[1.2.1]: https://github.com/codedpool/bulbul/releases/tag/v1.2.1
-[1.2.0]: https://github.com/codedpool/bulbul/releases/tag/v1.2.0
-[1.1.1]: https://github.com/codedpool/bulbul/releases/tag/v1.1.1
-[1.1.0]: https://github.com/codedpool/bulbul/releases/tag/v1.1.0
-[1.0.1]: https://github.com/codedpool/bulbul/releases/tag/v1.0.1
-[1.0.0]: https://github.com/codedpool/bulbul/releases/tag/v1.0.0
+[Unreleased]: https://github.com/jiadbinhanan/swaralipi/compare/v1.2.2...HEAD
+[1.2.2]: https://github.com/jiadbinhanan/swaralipi/releases/tag/v1.2.2
+[1.2.1]: https://github.com/jiadbinhanan/swaralipi/releases/tag/v1.2.1
+[1.2.0]: https://github.com/jiadbinhanan/swaralipi/releases/tag/v1.2.0
+[1.1.1]: https://github.com/jiadbinhanan/swaralipi/releases/tag/v1.1.1
+[1.1.0]: https://github.com/jiadbinhanan/swaralipi/releases/tag/v1.1.0
+[1.0.1]: https://github.com/jiadbinhanan/swaralipi/releases/tag/v1.0.1
+[1.0.0]: https://github.com/jiadbinhanan/swaralipi/releases/tag/v1.0.0

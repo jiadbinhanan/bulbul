@@ -74,7 +74,7 @@ export default function SnippetsView() {
         <div>
           <h1>Snippets</h1>
           <p className="muted small">
-            Say a trigger phrase and Bulbul replaces it with the saved text — your email, an intro, a long prompt. Applied after dictionary substitutions.
+            Say a trigger phrase and Swaralipi replaces it with the saved text — your email, an intro, a long prompt. Applied after dictionary substitutions.
           </p>
         </div>
         <button
@@ -86,7 +86,7 @@ export default function SnippetsView() {
       </header>
 
       <FeatureHero
-        dismissKey="bulbul.snippets.hero.dismissed"
+        dismissKey="swaralipi.snippets.hero.dismissed"
         title={<>The stuff <em>you</em> shouldn't have to re-type.</>}
         samples={SNIPPETS_HERO_SAMPLES}
         onSampleClick={startNewFromSample}
@@ -222,7 +222,7 @@ function SnippetForm({ initial, onSave, onCancel }) {
       <div className="snippet-form-row">
         <label>Expansion</label>
         <textarea
-          placeholder="The text Bulbul should insert when you say the trigger."
+          placeholder="The text Swaralipi should insert when you say the trigger."
           value={expansion}
           onChange={(e) => setExpansion(e.target.value)}
           onKeyDown={onKey}

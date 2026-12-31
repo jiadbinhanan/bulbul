@@ -1,5 +1,5 @@
 name: Bug report
-description: Something in Bulbul is broken or doesn't behave as documented.
+description: Something in Swaralipi is broken or doesn't behave as documented.
 title: "[bug] "
 labels: ["bug", "triage"]
 body:
@@ -8,15 +8,15 @@ body:
       value: |
         Thanks for taking the time to file a bug report.
 
-        Before you continue: make sure your Bulbul version is the latest from
-        the [releases page](https://github.com/codedpool/bulbul/releases/latest).
+        Before you continue: make sure your Swaralipi version is the latest from
+        the [releases page](https://github.com/jiadbinhanan/swaralipi/releases/latest).
         Auto-update runs every 6h, so if you've had the app open for a while
         you're probably already on it — the version shows in the sidebar.
 
   - type: input
-    id: bulbul-version
+    id: swaralipi-version
     attributes:
-      label: Bulbul version
+      label: Swaralipi version
       description: Visible in the dashboard sidebar (bottom-left), e.g. "v1.0.0".
       placeholder: "v1.0.0"
     validations:
@@ -75,7 +75,7 @@ body:
     attributes:
       label: Relevant logs
       description: |
-        Bulbul logs to the dev console only by default. If you can reproduce
+        Swaralipi logs to the dev console only by default. If you can reproduce
         the bug, run `npm run tauri dev` from a clone of the repo, reproduce
         once, and paste the last ~30 lines from the terminal. If that's too
         much hassle, leave this blank.
@@ -110,9 +110,9 @@ body:
     attributes:
       label: Checklist
       options:
-        - label: I'm on the [latest Bulbul release](https://github.com/codedpool/bulbul/releases/latest).
+        - label: I'm on the [latest Swaralipi release](https://github.com/jiadbinhanan/swaralipi/releases/latest).
           required: true
-        - label: I've searched [existing issues](https://github.com/codedpool/bulbul/issues) and this isn't already filed.
+        - label: I've searched [existing issues](https://github.com/jiadbinhanan/swaralipi/issues) and this isn't already filed.
           required: true
         - label: I'm not pasting my Groq API key, dictation transcripts, or anything else I'd rather keep private.
           required: true

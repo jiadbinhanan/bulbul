@@ -3,13 +3,13 @@
 
 // One-screen-at-a-time setup walker.
 //
-// Shows a one-time hero screen ("Bulbul is faster than typing") before
+// Shows a one-time hero screen ("Swaralipi is faster than typing") before
 // asking for anything, then walks three Android grants one per screen,
 // easiest first:
 //   1. RECORD_AUDIO    — runtime permission, standard system dialog
 //   2. SYSTEM_ALERT_WINDOW (overlay) — special permission, must be
 //      granted from a Settings screen we open via Intent
-//   3. Accessibility   — the user toggles Bulbul on inside
+//   3. Accessibility   — the user toggles Swaralipi on inside
 //      Settings → Accessibility; there's no programmatic grant
 //
 // MainActivity launches this activity if the hero hasn't been seen yet
@@ -40,7 +40,7 @@
 // flow self-contained and to avoid one more file in the gen tree that
 // has to be force-added.
 
-package com.bulbul.app
+package com.swaralipi.app
 
 import android.Manifest
 import android.app.Activity
@@ -135,7 +135,7 @@ class SetupActivity : Activity() {
             ),
             PermStep(
                 title = "Turn on Accessibility",
-                blurb = "Lets Bulbul see which text field you tapped into and paste cleaned-up transcripts there.",
+                blurb = "Lets Swaralipi see which text field you tapped into and paste cleaned-up transcripts there.",
                 actionLabel = "Open Accessibility settings",
                 onAction = ::openAccessibilitySettings,
                 isGranted = ::accessibilityGranted,
@@ -208,7 +208,7 @@ class SetupActivity : Activity() {
 
     // ---------------- Hero (once-only) state ----------------
 
-    private fun heroPrefs() = getSharedPreferences("bulbul_setup", MODE_PRIVATE)
+    private fun heroPrefs() = getSharedPreferences("swaralipi_setup", MODE_PRIVATE)
 
     private fun heroSeen(): Boolean = heroPrefs().getBoolean("hero_seen", false)
 
@@ -226,7 +226,7 @@ class SetupActivity : Activity() {
         Settings.canDrawOverlays(this)
 
     private fun accessibilityGranted(): Boolean =
-        isAccessibilityServiceEnabled(this, BulbulAccessibilityService::class.java)
+        isAccessibilityServiceEnabled(this, SwaralipiAccessibilityService::class.java)
 
     private fun allGranted(): Boolean =
         micGranted() && overlayGranted() && accessibilityGranted()
@@ -277,7 +277,7 @@ class SetupActivity : Activity() {
     //
     // All ten onboarding screens (this activity's four, plus the six that
     // follow in the React wizard) share one set of illustrations generated
-    // specifically for Bulbul's LIGHT theme. Forcing light here — rather
+    // specifically for Swaralipi's LIGHT theme. Forcing light here — rather
     // than following the system/app theme like the rest of the app does —
     // is deliberate: a dark-mode device would otherwise show a jarring
     // light-background image inside an otherwise-dark screen. This is a
@@ -324,7 +324,7 @@ class SetupActivity : Activity() {
             }
         })
         brand.addView(TextView(this).apply {
-            text = "bulbul"
+            text = "swaralipi"
             textSize = 20f
             setTypeface(Typeface.create(Typeface.SERIF, Typeface.ITALIC))
             setTextColor(headingColor)
@@ -449,7 +449,7 @@ class SetupActivity : Activity() {
             )
         })
         card.addView(TextView(this).apply {
-            text = "Bulbul is faster than typing"
+            text = "Swaralipi is faster than typing"
             textSize = 25f
             setTypeface(typeface, Typeface.BOLD)
             setTextColor(headingColor)
@@ -656,7 +656,7 @@ class SetupActivity : Activity() {
         /// happen to be granted (e.g. a reinstall that retained grants but
         /// never showed the hero screen).
         fun heroSeenStatic(context: Context): Boolean =
-            context.getSharedPreferences("bulbul_setup", Context.MODE_PRIVATE)
+            context.getSharedPreferences("swaralipi_setup", Context.MODE_PRIVATE)
                 .getBoolean("hero_seen", false)
 
         /// Total screens across the whole onboarding journey: this
