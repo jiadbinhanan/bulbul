@@ -564,3 +564,37 @@
   - Artifact: `swaralipi_rebranding_audit.md`
 - **Deviations from the prompt:** None. Left untracked `gemini chat about tinyasr integration.pdf` untouched.
 - **Ready for next phase?** Yes — awaiting user decisions on product name casing, Android `applicationId`, GitHub repo/domain URLs, accent palette harmony, onboarding illustrations, and version number before starting `Phase 6(b)`.
+
+## Phase 6(b) — Complete Brand Assets & Visual Rebranding (Bulbul → Swaralipi)
+- **Phase / Status:** Phase 6(b) / PASS
+- **Commands run:**
+  - `generate_swaralipi_assets.ps1` (`.NET System.Drawing` + `npx --no-install tauri icon`)
+  - 5 parallel `image-generator` edits for `onboard-{hero,accessibility,language,mic,overlay}.png`
+  - Seamless PNG edge conversion & Android `res/drawable-nodpi/onboard_*.png` sync
+  - `npm run build`
+  - `cargo check --manifest-path src-tauri/Cargo.toml --offline`
+- **Key output:**
+  - Built high-res `1024×1024` Swaralipi master icons (full-bleed, rounded squircle, round, adaptive foreground with 60% safe-zone padding) directly from user-supplied transparent emblem (`file_000000009d40820cbef91d919ff39715.png`) on the matching deep navy→ocean teal gradient (`#010E2A` → `#022556` → `#004D84` → `#0086A8`).
+  - Regenerated all **19** desktop icons in `src-tauri/icons/` (`icon.ico`, `icon.icns`, `icon.png`, `32/64/128/128@2x.png`, `Square*Logo.png`, `StoreLogo.png`), **2** monochrome macOS template tray icons (`tray-icon.png` 22×22, `tray-icon@2x.png` 44×44), and removed untracked unused `src-tauri/icons/ios/`.
+  - Regenerated all **15** Android launcher mipmaps in both `src-tauri/icons/android/` and `src-tauri/gen/android/app/src/main/res/mipmap-*/`, updated `values/ic_launcher_background.xml` (`#02214A`), and upgraded `res/drawable/ic_launcher_background.xml` + `mipmap-anydpi-v26/ic_launcher*.xml` to use the matching Swaralipi navy→teal gradient vector.
+  - Created `src/assets/swaralipi-mark.png` (256×256) and `res/drawable-nodpi/swaralipi_logo.png` (256×256 transparent emblem), updated `public/splash-mark.png` (256×256 transparent emblem), and temporarily overwrote legacy `bulbul-mark.png` / `bulbul_bird.png` with Swaralipi art so zero old bird pixels remain while keeping every intermediate commit green until `Phase 6(d)`/`6(e)` update imports and remove legacy filenames.
+  - Updated all **5** `website-assets/` files (`brand-mark-256.png`, `favicon-32.png`, `favicon.ico`, `icon-512.png`, `icon-1254.png` with full Bengali+English lockup) and redesigned `.github/social-preview.jpg` (`1200×630` Swaralipi banner pointing to `github.com/jiadbinhanan/swaralipi`, zero `bulbultypes.xyz`).
+  - Regenerated and visually verified all **5** onboarding illustrations (`onboard-hero.png`, `onboard-accessibility.png`, `onboard-language.png`, `onboard-mic.png`, `onboard-overlay.png` + all 4 Android `drawable-nodpi/` copies): zero gold bird or `"Bulbul"` text remains anywhere.
+  - Verified `npm run build` (`2.02s`, 0 errors) and Windows desktop `cargo check --offline` (verified cleanly).
+  - Recorded user decisions for upcoming phases: product name **`Swaralipi`** (Title Case), Android ID **`com.swaralipi.app`**, repo **`jiadbinhanan/swaralipi`**, empty/omitted domain & email, keep existing UI accent palettes, and version **`2.0.0`** (+ Android onboarding soft-keyboard inset bug fix).
+- **Files created or changed:**
+  - `src-tauri/icons/*` (19 desktop + 2 tray + 16 Android files)
+  - `src-tauri/gen/android/app/src/main/res/mipmap-*/ic_launcher*.png` (15 files)
+  - `src-tauri/gen/android/app/src/main/res/mipmap-anydpi-v26/ic_launcher*.xml` (2 files)
+  - `src-tauri/gen/android/app/src/main/res/drawable/ic_launcher_background.xml`
+  - `src-tauri/gen/android/app/src/main/res/values/ic_launcher_background.xml`
+  - `src-tauri/gen/android/app/src/main/res/drawable-nodpi/swaralipi_logo.png` (new), `bulbul_bird.png` (temp overwrite)
+  - `src-tauri/gen/android/app/src/main/res/drawable-nodpi/onboard_{hero,accessibility,mic,overlay}.png`
+  - `src/assets/swaralipi-mark.png` (new), `bulbul-mark.png` (temp overwrite)
+  - `src/assets/onboard-{hero,accessibility,language,mic,overlay}.png`
+  - `public/splash-mark.png`
+  - `website-assets/*` (5 files)
+  - `.github/social-preview.jpg`
+  - `PROGRESS.md`
+- **Deviations from the prompt:** Kept legacy filenames `bulbul-mark.png` and `bulbul_bird.png` temporarily overwritten with Swaralipi artwork so desktop/Android builds remain 100% green until `Phase 6(d)` and `Phase 6(e)` switch code references and delete those old files.
+- **Ready for next phase?** Yes — ready for `Phase 6(c)` (Core Desktop & Tauri Rust Backend Rebranding, Version `2.0.0`, Repo URL `jiadbinhanan/swaralipi`, Blank `MODELS_URL`, and Windows Zero-Data-Loss Migration).
