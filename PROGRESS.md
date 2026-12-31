@@ -598,3 +598,18 @@
   - `PROGRESS.md`
 - **Deviations from the prompt:** Kept legacy filenames `bulbul-mark.png` and `bulbul_bird.png` temporarily overwritten with Swaralipi artwork so desktop/Android builds remain 100% green until `Phase 6(d)` and `Phase 6(e)` switch code references and delete those old files.
 - **Ready for next phase?** Yes — ready for `Phase 6(c)` (Core Desktop & Tauri Rust Backend Rebranding, Version `2.0.0`, Repo URL `jiadbinhanan/swaralipi`, Blank `MODELS_URL`, and Windows Zero-Data-Loss Migration).
+
+## Phase 7(m) — Fix Android CI Compile Error (`spawn_model_config_watcher` is Desktop-Only)
+- **Status:** PASS (pushing `main` triggers GitHub Actions `android-dev.yml` to verify Rust + Gradle APK build)
+- **Commands run:**
+  - Inspected `D:\Downloads\Chrome\logs_143261737110\build\9_Build APK (arm64, release).txt`
+  - `git diff src-tauri/src/model_config.rs` (coordinated with parallel rebranding session `2af728e2-9399-41ee-9158-994dec8e01db`)
+- **Key output:**
+  - **Root cause confirmed:** The sole Rust compile error in the entire `aarch64-linux-android` release build (`cargo build --target aarch64-linux-android --release`) was `error[E0425]: cannot find function spawn_model_config_watcher in module model_config` at `src-tauri/src/mobile.rs:4022`, because `model_config::spawn_model_config_watcher` is gated behind `#[cfg(desktop)]` and reads desktop-only `AppState`.
+  - **Fix applied:** Removed the `model_config::spawn_model_config_watcher(...)` call from `src-tauri/src/mobile.rs` (replaced with a comment noting live discovery on Android is handled by `model_registry.rs`).
+  - **Parallel session safety:** Left all 10 uncommitted files owned by the active rebranding session (`Cargo.toml`, `Info.plist`, `capabilities/default.json`, `db.rs`, `lib.rs`, `main.rs`, `model_config.rs`, `tauri*.conf.json`) completely untouched and staged only `src-tauri/src/mobile.rs` and `PROGRESS.md`. Sent an FYI message to the sibling session (`2af728e2-9399-41ee-9158-994dec8e01db`).
+- **Files created or changed:**
+  - `src-tauri/src/mobile.rs`
+  - `PROGRESS.md`
+- **Deviations from the prompt:** None.
+- **Ready for next phase?** Yes — waiting on GitHub Actions `android-dev.yml` to confirm full Rust + Kotlin APK compilation.

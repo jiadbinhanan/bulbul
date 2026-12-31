@@ -4019,7 +4019,8 @@ pub fn run() {
                 }
             }
             spawn_idle_model_reaper();
-            model_config::spawn_model_config_watcher(app.handle().clone());
+            // Live model discovery on Android is handled by `model_registry.rs`
+            // (the legacy `model_config::spawn_model_config_watcher` is desktop-only).
             Ok(())
         })
         .invoke_handler(tauri::generate_handler![
