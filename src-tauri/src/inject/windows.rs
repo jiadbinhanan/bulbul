@@ -27,8 +27,10 @@ pub fn inject_text(text: &str) -> Result<()> {
         .set_text(payload.clone())
         .context("writing to clipboard")?;
 
-    // Give the OS a moment to settle the clipboard content before pasting.
-    thread::sleep(Duration::from_millis(40));
+    // Give the OS and Electron/Chromium apps enough time to settle the
+    // clipboard before firing Ctrl+V so a previously copied item (e.g. a
+    // prompt) is never pasted by mistake.
+    thread::sleep(Duration::from_millis(80));
 
     send_ctrl_v().context("sending Ctrl+V")?;
 

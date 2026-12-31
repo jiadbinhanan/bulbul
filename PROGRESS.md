@@ -434,3 +434,22 @@
   - `PROGRESS.md`
 - **Deviations from the prompt:** None.
 - **Ready for next phase?** Yes — ready for `Phase 7(i)` (Android Full Parity: SQLite split-brain elimination, stale Kotlin model cleanup, instant stop + parallel Opus encode, silence gate, `prewarm`/`unload_if_idle`, post-STT dictionary/snippets, and TinyASR live streaming via `InputConnection.setComposingText()`).
+
+## Phase 7(i) — Phase 2 Anti-Reply Guardrail (`<transcript>` Framing) & Clipboard Settle Fix
+- **Status:** PASS
+- **Commands run:**
+  - `cargo test --manifest-path "D:\Software Projects\Bulbul\src-tauri\Cargo.toml" --offline --lib`
+  - `cargo build --manifest-path "D:\Software Projects\Bulbul\src-tauri\Cargo.toml" --offline --features custom-protocol`
+- **Key output:**
+  - **Root cause confirmed in `bulbul.db` (`post_process_tries` id `9`) & live log:** When using TinyASR Hybrid + Phase 2 `groq / openai/gpt-oss-120b` on Mode 6 (`Direct Smart Dictation 2`), raw dictated commands were sent bare without XML transcript delimiters or an anti-assistant guardrail, causing `openai/gpt-oss-120b` to reply conversationally (*"আহা, ঠিক আছে! সব commit গুলোকে push করে দিচ্ছি এখনই..."*) instead of formatting the dictation. Because the reply contained `\n`, `desktop.rs` used `inject_text()` (clipboard + `Ctrl+V` with a tight `40 ms` settle window).
+  - **Fixes applied:**
+    - `src-tauri/src/groq.rs` (`post_process`, `cerebras_post_process`) and `src-tauri/src/gemini.rs` (`post_process`): wrapped every transcript inside `<transcript>...</transcript>`, appended `CRITICAL DICTATION RULE` forbidding answering questions, fulfilling commands, replying conversationally, or adding unrequested emojis/commentary, and lowered temperature from `0.3` to `0.2`.
+    - `src-tauri/src/inject/windows.rs`: raised clipboard settle delay before `Ctrl+V` from `40 ms` to `80 ms` so Electron/Chromium apps never paste stale clipboard items (e.g. a previously copied prompt).
+  - **Verification:** **40/40** Rust unit tests passed (`3.06s`); `bulbul.exe` built cleanly (`38.18s`, 0 errors); live log also confirmed `normalize_bengali_punctuation` eliminated `।.` artifacts and `tinyasr live session finalized` in `542 ms` for a `26.05s` clip.
+- **Files created or changed:**
+  - `src-tauri/src/groq.rs`
+  - `src-tauri/src/gemini.rs`
+  - `src-tauri/src/inject/windows.rs`
+  - `PROGRESS.md`
+- **Deviations from the prompt:** Fixed the newly discovered Phase 2 reply bug and pushed all pending commits to `origin/main` per user request before starting Android parity (`Phase 7(j)`).
+- **Ready for next phase?** Yes — ready for `Phase 7(j)` (Android Full Parity: SQLite split-brain elimination, stale Kotlin model cleanup, instant stop + parallel Opus encode, silence gate, `prewarm`/`unload_if_idle`, post-STT dictionary/snippets, and TinyASR live streaming via `InputConnection.setComposingText()`).
