@@ -431,6 +431,47 @@ pub fn ensure_loaded(pack_id: &str) -> Result<Arc<tinyasr::Models>> {
     Ok(arc)
 }
 
+/// Normalizes minor punctuation artifacts emitted by TinyASR's Bengali model,
+/// such as a Bengali dari immediately followed by an ASCII period (`"।."` → `"।"`),
+/// or doubled daris (`"।।"` → `"।"`), while preserving ellipses (`"..."`) and numbers.
+pub fn normalize_bengali_punctuation(text: &str) -> String {
+    if !text.contains('।') {
+        return text.to_string();
+    }
+    let mut out = String::with_capacity(text.len());
+    let chars: Vec<char> = text.chars().collect();
+    let mut i = 0;
+    while i < chars.len() {
+        let c = chars[i];
+        out.push(c);
+        if c == '।' {
+            // Skip duplicate daris and trailing ASCII period(s) right after dari
+            // (including an accidental space like `"। ."`).
+            let mut j = i + 1;
+            while j < chars.len() && (chars[j] == '।' || chars[j] == '.') {
+                j += 1;
+            }
+            if j + 1 < chars.len()
+                && chars[j] == ' '
+                && (chars[j + 1] == '.' || chars[j + 1] == '।')
+            {
+                let mut k = j + 1;
+                while k < chars.len() && (chars[k] == '.' || chars[k] == '।') {
+                    k += 1;
+                }
+                // Only collapse single trailing period/dari, not ellipses after a space.
+                if k - (j + 1) <= 1 || chars[j + 1] == '।' {
+                    j = k;
+                }
+            }
+            i = j;
+            continue;
+        }
+        i += 1;
+    }
+    out
+}
+
 /// Joins recognized `tinyasr::Word` items into a clean UTF-8 transcript,
 /// honoring `Word::join` (scripts/tokens attached without a preceding space).
 pub fn join_words(words: &[tinyasr::Word]) -> String {
@@ -445,7 +486,7 @@ pub fn join_words(words: &[tinyasr::Word]) -> String {
         }
         out.push_str(t);
     }
-    out
+    normalize_bengali_punctuation(&out)
 }
 
 /// Transcribes mono 16 kHz `f32` (`[-1.0, 1.0]`) audio using TinyASR's
@@ -668,6 +709,10 @@ mod tests {
             tinyasr::Word { text: "।".into(), start: 0.5, end: 0.6, join: true },
         ];
         assert_eq!(join_words(&words), "আমি বাংলায়।");
+        assert_eq!(
+            normalize_bengali_punctuation("এখানে কাজ হচ্ছে।. সত্যি। . শেষ।। অপেক্ষা... 3.14"),
+            "এখানে কাজ হচ্ছে। সত্যি। শেষ। অপেক্ষা... 3.14"
+        );
     }
 
     #[test]

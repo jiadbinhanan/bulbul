@@ -11,6 +11,7 @@ mod groq;
 mod local_asr;
 #[allow(dead_code)]
 mod model_manager;
+mod model_registry;
 pub mod opus_encoder;
 pub mod webdav;
 mod hotkey;
@@ -1317,6 +1318,15 @@ fn save_config(
         }
         let _ = app.emit("overlay-config-changed", &next_stt_provider);
     }
+    let _ = app.emit(
+        "config-changed",
+        serde_json::json!({
+            "language": state.config.lock().language,
+            "stt_provider": next_stt_provider,
+            "active_context_mode_id": state.config.lock().active_context_mode_id,
+            "hide_tray": next_hide_tray,
+        }),
+    );
 
     // Telemetry: emit one event per actual change so dashboards can count
     // which knobs people actually turn. We never send the value (e.g. the
@@ -1480,6 +1490,44 @@ async fn list_cerebras_models(api_key: String) -> Result<Vec<String>, String> {
     groq::list_cerebras_models(api_key.trim())
         .await
         .map_err(|e| format!("{e:#}"))
+}
+
+/// Validate a Google Gemini API key and return live `generateContent`-capable models.
+#[tauri::command]
+async fn list_gemini_models(api_key: String) -> Result<Vec<String>, String> {
+    model_registry::list_gemini_models(api_key.trim())
+        .await
+        .map_err(|e| format!("{e:#}"))
+}
+
+/// Return the cached shared Model Registry (curated Dec 2026 baseline + live API overlay).
+#[tauri::command]
+fn get_model_registry() -> model_registry::ModelRegistrySnapshot {
+    model_registry::load_registry_cached()
+}
+
+/// Query all configured provider APIs (Gemini, Groq, Cerebras) in parallel,
+/// cache the merged Model Registry snapshot, and broadcast `"model-registry-updated"`.
+#[tauri::command]
+async fn refresh_model_registry(app: AppHandle) -> Result<model_registry::ModelRegistrySnapshot, String> {
+    let cfg = app.state::<AppState>().config.lock().clone();
+    let snap = model_registry::refresh_registry(&cfg).await;
+    let _ = app.emit("model-registry-updated", &snap);
+    Ok(snap)
+}
+
+/// Return language-aware STT engine recommendations reflecting local model install
+/// state and configured API keys.
+#[tauri::command]
+fn get_stt_recommendations(language: String, app: AppHandle) -> Vec<model_registry::SttRecommendation> {
+    let cfg = app.state::<AppState>().config.lock().clone();
+    let bn_installed = model_manager::is_pack_installed(model_manager::BENGALI_PACK_ID);
+    model_registry::recommend_stt_for_language(
+        &language,
+        bn_installed,
+        cfg.has_gemini_key(),
+        cfg.has_api_key(),
+    )
 }
 
 // ─────────── Local On-Device TinyASR Model Manager Commands ───────────
@@ -2897,6 +2945,7 @@ fn get_context_mode(
 }
 
 #[tauri::command]
+#[allow(clippy::too_many_arguments)]
 fn save_context_mode(
     app: AppHandle,
     id: Option<i64>,
@@ -2910,9 +2959,35 @@ fn save_context_mode(
     thinking_level: Option<String>,
     hotkey: Option<String>,
     sort_order: Option<i64>,
+    language: Option<String>,
+    stt_provider: Option<String>,
+    stt_model: Option<String>,
+    hybrid_cleanup_enabled: Option<bool>,
+    app_patterns_json: Option<String>,
 ) -> Result<i64, String> {
     let db = &app.state::<AppState>().db;
-    db::save_context_mode(
+    let existing = id.and_then(|mid| db::get_context_mode(db, mid).ok().flatten());
+    let eff_lang = language
+        .as_deref()
+        .or_else(|| existing.as_ref().map(|m| m.language.as_str()))
+        .unwrap_or("auto");
+    let eff_stt_provider = stt_provider
+        .as_deref()
+        .or_else(|| existing.as_ref().map(|m| m.stt_provider.as_str()))
+        .unwrap_or("auto");
+    let eff_stt_model = stt_model
+        .as_deref()
+        .or_else(|| existing.as_ref().map(|m| m.stt_model.as_str()))
+        .unwrap_or("");
+    let eff_hybrid = hybrid_cleanup_enabled
+        .or_else(|| existing.as_ref().map(|m| m.hybrid_cleanup_enabled))
+        .unwrap_or(false);
+    let eff_patterns = app_patterns_json
+        .as_deref()
+        .or_else(|| existing.as_ref().map(|m| m.app_patterns_json.as_str()))
+        .unwrap_or("[]");
+
+    let saved_id = db::save_context_mode_full(
         db,
         id,
         &name,
@@ -2925,8 +3000,15 @@ fn save_context_mode(
         thinking_level.as_deref(),
         hotkey.as_deref(),
         sort_order.unwrap_or(0),
+        eff_lang,
+        eff_stt_provider,
+        eff_stt_model,
+        eff_hybrid,
+        eff_patterns,
     )
-    .map_err(|e| format!("{e:#}"))
+    .map_err(|e| format!("{e:#}"))?;
+    let _ = app.emit("context-modes-changed", saved_id);
+    Ok(saved_id)
 }
 
 #[tauri::command]
@@ -2935,7 +3017,9 @@ fn delete_context_mode(
     id: i64,
 ) -> Result<(), String> {
     let db = &app.state::<AppState>().db;
-    db::delete_context_mode(db, id).map_err(|e| format!("{e:#}"))
+    db::delete_context_mode(db, id).map_err(|e| format!("{e:#}"))?;
+    let _ = app.emit("context-modes-changed", id);
+    Ok(())
 }
 
 #[tauri::command]
@@ -2944,9 +3028,22 @@ fn set_active_context_mode(
     id: i64,
 ) -> Result<(), String> {
     let state = app.state::<AppState>();
-    let mut cfg = state.config.lock();
-    cfg.active_context_mode_id = id;
-    config::save(&cfg).map_err(|e| format!("{e:#}"))?;
+    let (language, stt_provider, hide_tray) = {
+        let mut cfg = state.config.lock();
+        cfg.active_context_mode_id = id;
+        config::save(&cfg).map_err(|e| format!("{e:#}"))?;
+        (cfg.language.clone(), cfg.stt_provider.clone(), cfg.hide_tray)
+    };
+    let _ = app.emit("context-modes-changed", id);
+    let _ = app.emit(
+        "config-changed",
+        serde_json::json!({
+            "language": language,
+            "stt_provider": stt_provider,
+            "active_context_mode_id": id,
+            "hide_tray": hide_tray,
+        }),
+    );
     Ok(())
 }
 
@@ -3002,6 +3099,7 @@ async fn rerun_transcription(
     model: String,
     mode: String,
     custom_vocabulary: Option<Vec<String>>,
+    language: Option<String>,
 ) -> Result<db::TranscriptionTryRow, String> {
     let state = app.state::<AppState>();
     let cfg = state.config.lock().clone();
@@ -3010,6 +3108,7 @@ async fn rerun_transcription(
     let dir = config::recordings_dir().map_err(|e| format!("{e:#}"))?;
     let opus_path = dir.join(format!("{recording_id}.opus"));
     let wav_path = dir.join(format!("{recording_id}.wav"));
+    let is_wav = !opus_path.exists() && wav_path.exists();
     let audio_bytes = if opus_path.exists() {
         std::fs::read(&opus_path).map_err(|e| format!("reading opus audio: {e:#}"))?
     } else if wav_path.exists() {
@@ -3028,10 +3127,20 @@ async fn rerun_transcription(
     };
 
     let vocab = custom_vocabulary.unwrap_or_default();
-    let is_coding = mode.to_lowercase().contains("tech") || mode.to_lowercase().contains("code");
+    let prov_lc = provider.trim().to_ascii_lowercase();
+    let eff_lang = language
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .unwrap_or(&cfg.language)
+        .to_string();
+    let is_coding = eff_lang == "bn-IN-tech"
+        || mode.to_lowercase().contains("tech")
+        || mode.to_lowercase().contains("code")
+        || mode.to_lowercase().contains("coding");
 
     let t_start = Instant::now();
-    let (transcript, final_model) = if provider.to_lowercase() == "gemini" {
+    let (transcript, final_model) = if prov_lc == "gemini" {
         if model == "gemini-auto-fallback" || model.trim().is_empty() {
             gemini::transcribe_with_fallback(
                 &cfg,
@@ -3057,18 +3166,64 @@ async fn rerun_transcription(
             .map_err(|e| format!("{e:#}"))?;
             (text, model.clone())
         }
+    } else if prov_lc == "tinyasr" {
+        if !is_wav && audio_bytes.starts_with(b"OggS") {
+            return Err("Offline TinyASR re-transcription currently requires a WAV recording; Opus decoding will be added in a follow-up update.".into());
+        }
+        let cursor = std::io::Cursor::new(audio_bytes);
+        let mut reader = hound::WavReader::new(cursor).map_err(|e| format!("reading WAV for TinyASR: {e}"))?;
+        let spec = reader.spec();
+        let samples_i16: Vec<i16> = reader
+            .samples::<i16>()
+            .collect::<std::result::Result<Vec<_>, _>>()
+            .map_err(|e| format!("decoding WAV samples: {e}"))?;
+        let mono_i16: Vec<i16> = if spec.channels <= 1 {
+            samples_i16
+        } else {
+            let ch = spec.channels as usize;
+            samples_i16
+                .chunks_exact(ch)
+                .map(|f| (f.iter().map(|&s| s as i32).sum::<i32>() / ch as i32) as i16)
+                .collect()
+        };
+        let local_lang = if model_registry::is_bengali_lang(&eff_lang) {
+            eff_lang.clone()
+        } else {
+            cfg.tinyasr_language.clone()
+        };
+        let beam = cfg.tinyasr_beam;
+        let low_cpu = cfg.tinyasr_low_cpu;
+        let hotwords = vocab.clone();
+        let text = tokio::task::spawn_blocking(move || {
+            local_asr::transcribe_i16_audio(&mono_i16, spec.sample_rate, &local_lang, beam, low_cpu, &hotwords)
+        })
+        .await
+        .map_err(|je| format!("TinyASR rerun worker failed: {je}"))?
+        .map_err(|e| format!("{e:#}"))?;
+        (text, "bn.tzf".to_string())
     } else {
-        let text = groq::transcribe(&cfg, audio_bytes, &vocab, None)
+        let pref_model = if model.trim().is_empty() {
+            None
+        } else {
+            Some(model.as_str())
+        };
+        let lang_opt = if eff_lang == "auto" {
+            None
+        } else {
+            Some(eff_lang.as_str())
+        };
+        groq::transcribe_with_model(&cfg, audio_bytes, &vocab, pref_model, lang_opt, None)
             .await
-            .map_err(|e| format!("{e:#}"))?;
-        (text, model.clone())
+            .map_err(|e| format!("{e:#}"))?
     };
     let latency_ms = t_start.elapsed().as_millis() as u64;
 
-    let language_codes = if provider.to_lowercase() == "gemini" {
+    let language_codes = if prov_lc == "gemini" {
         vec!["bn-IN".to_string(), "en-IN".to_string()]
+    } else if prov_lc == "tinyasr" {
+        vec!["bn".to_string()]
     } else {
-        vec!["en".to_string()]
+        vec![eff_lang]
     };
 
     let try_id = db::save_transcription_try(
@@ -3131,25 +3286,36 @@ async fn rerun_post_process(
         .ok_or_else(|| "Transcription try not found".to_string())?;
 
     let t_start = Instant::now();
-    let output = if provider.to_lowercase() == "gemini" {
-        gemini::post_process(
+    let prov_lc = provider.trim().to_ascii_lowercase();
+    let eff_model = model_registry::migrate_legacy_model(&prov_lc, &model)
+        .unwrap_or(&model)
+        .to_string();
+    let output = match prov_lc.as_str() {
+        "gemini" => gemini::post_process(
             &cfg,
-            &model,
+            &eff_model,
             &prompt,
             &trans_try.transcript_text,
             thinking_level.as_deref(),
         )
         .await
-        .map_err(|e| format!("{e:#}"))?
-    } else {
-        groq::post_process(
+        .map_err(|e| format!("{e:#}"))?,
+        "cerebras" => groq::cerebras_post_process(
             &cfg,
-            &model,
+            &eff_model,
             &prompt,
             &trans_try.transcript_text,
         )
         .await
-        .map_err(|e| format!("{e:#}"))?
+        .map_err(|e| format!("{e:#}"))?,
+        _ => groq::post_process(
+            &cfg,
+            &eff_model,
+            &prompt,
+            &trans_try.transcript_text,
+        )
+        .await
+        .map_err(|e| format!("{e:#}"))?,
     };
     let latency_ms = t_start.elapsed().as_millis() as u64;
 
@@ -3159,7 +3325,7 @@ async fn rerun_post_process(
         transcription_try_id,
         &mode_name,
         &provider,
-        &model,
+        &eff_model,
         thinking_level.as_deref(),
         &prompt,
         &output,
@@ -3178,7 +3344,7 @@ async fn rerun_post_process(
         transcription_try_id,
         mode_name,
         provider,
-        model,
+        model: eff_model,
         thinking_level,
         prompt_snapshot: prompt,
         output_text: output,
@@ -3426,6 +3592,10 @@ pub fn run() {
             save_config,
             validate_api_key,
             list_cerebras_models,
+            list_gemini_models,
+            get_model_registry,
+            refresh_model_registry,
+            get_stt_recommendations,
             get_local_models_status,
             download_local_model,
             cancel_local_model_download,
@@ -4174,7 +4344,15 @@ fn spawn_orchestrator(handle: AppHandle, rx: std::sync::mpsc::Receiver<HotkeyEve
                     }
                     let cfg_arc = handle.state::<AppState>().config.clone();
                     let cfg = cfg_arc.lock().clone();
-                    let use_local = local_asr::is_local_provider(&cfg.stt_provider);
+                    let active_mode = {
+                        let db = &handle.state::<AppState>().db;
+                        db::get_context_mode(db, cfg.active_context_mode_id)
+                            .ok()
+                            .flatten()
+                            .or_else(|| db::list_context_modes(db).ok().and_then(|ms| ms.into_iter().next()))
+                    };
+                    let eff = resolve_effective_dictation_config(&cfg, active_mode.as_ref());
+                    let use_local = eff.use_local;
                     if use_local {
                         match local_asr::pack_id_for_lang(&cfg.tinyasr_language) {
                             Ok(pack_id) if model_manager::is_pack_installed(pack_id) => {}
@@ -4195,31 +4373,28 @@ fn spawn_orchestrator(handle: AppHandle, rx: std::sync::mpsc::Receiver<HotkeyEve
                                 continue;
                             }
                         }
-                    } else {
-                        let is_bengali_gemini = cfg.language == "bn-IN" || cfg.language == "bn-IN-tech";
-                        if is_bengali_gemini {
-                            if !cfg.has_gemini_key() {
-                                emit_status(
-                                    &handle,
-                                    "error",
-                                    Some("Set your Gemini API key in Settings first.".into()),
-                                );
-                                notify(&handle, "Bulbul", "Set your Gemini API key in Settings first.");
-                                show_settings(&handle);
-                                reset_tap_for(&evt);
-                                continue;
-                            }
-                        } else if !cfg.has_api_key() {
+                    } else if eff.is_bengali_gemini {
+                        if !cfg.has_gemini_key() {
                             emit_status(
                                 &handle,
                                 "error",
-                                Some("Set your Groq API key in Settings first.".into()),
+                                Some("Set your Gemini API key in Settings first.".into()),
                             );
-                            notify(&handle, "Bulbul", "Set your Groq API key in Settings first.");
+                            notify(&handle, "Bulbul", "Set your Gemini API key in Settings first.");
                             show_settings(&handle);
                             reset_tap_for(&evt);
                             continue;
                         }
+                    } else if !cfg.has_api_key() {
+                        emit_status(
+                            &handle,
+                            "error",
+                            Some("Set your Groq API key in Settings first.".into()),
+                        );
+                        notify(&handle, "Bulbul", "Set your Groq API key in Settings first.");
+                        show_settings(&handle);
+                        reset_tap_for(&evt);
+                        continue;
                     }
                     let cleanup_mode = if matches!(evt, HotkeyEvent::PolishDictationPressed) {
                         CleanupMode::Polished
@@ -4351,7 +4526,14 @@ fn spawn_orchestrator(handle: AppHandle, rx: std::sync::mpsc::Receiver<HotkeyEve
                         continue;
                     }
                     emit_status(&handle, "processing", None);
-                    let use_local = local_asr::is_local_provider(&cfg.stt_provider);
+                    let active_mode = {
+                        let db = &handle.state::<AppState>().db;
+                        db::get_context_mode(db, cfg.active_context_mode_id)
+                            .ok()
+                            .flatten()
+                            .or_else(|| db::list_context_modes(db).ok().and_then(|ms| ms.into_iter().next()))
+                    };
+                    let use_local = resolve_effective_dictation_config(&cfg, active_mode.as_ref()).use_local;
                     let handle_for_task = handle.clone();
                     tauri::async_runtime::spawn(async move {
                         const SILENCE_PEAK_DBFS: f32 = -60.0;
@@ -4896,14 +5078,99 @@ fn format_corrections(pairs: &[(String, String)]) -> Option<String> {
     ))
 }
 
+/// Unified Mode-Centric resolution helper so DictationPressed and
+/// process_pipeline always agree on language, STT engine/model, coding bias,
+/// hybrid cleanup, and Phase 2 routing.
+struct EffectiveDictationConfig {
+    language: String,
+    stt_provider: String, // "tinyasr" | "tinyasr_hybrid" | "gemini" | "groq"
+    stt_model: String,
+    use_local: bool,
+    use_hybrid: bool,
+    is_bengali_gemini: bool,
+    is_coding: bool,
+}
+
+fn resolve_effective_dictation_config(
+    cfg: &Config,
+    context_mode: Option<&db::ContextModeRow>,
+) -> EffectiveDictationConfig {
+    let mode_lang = context_mode
+        .map(|m| m.language.trim())
+        .unwrap_or("auto");
+    let language = if !mode_lang.is_empty() && !mode_lang.eq_ignore_ascii_case("auto") {
+        mode_lang.to_string()
+    } else {
+        cfg.language.clone()
+    };
+
+    let mode_prov = context_mode
+        .map(|m| m.stt_provider.trim().to_ascii_lowercase())
+        .unwrap_or_else(|| "auto".to_string());
+    let mode_hybrid = context_mode.map(|m| m.hybrid_cleanup_enabled).unwrap_or(false);
+
+    let stt_provider = match mode_prov.as_str() {
+        "tinyasr" => {
+            if mode_hybrid {
+                "tinyasr_hybrid".to_string()
+            } else {
+                "tinyasr".to_string()
+            }
+        }
+        "tinyasr_hybrid" => "tinyasr_hybrid".to_string(),
+        "gemini" => "gemini".to_string(),
+        "groq" => "groq".to_string(),
+        _ => {
+            if local_asr::is_local_provider(&cfg.stt_provider) {
+                if mode_hybrid {
+                    "tinyasr_hybrid".to_string()
+                } else {
+                    cfg.stt_provider.trim().to_ascii_lowercase()
+                }
+            } else if model_registry::is_bengali_lang(&language) {
+                "gemini".to_string()
+            } else {
+                "groq".to_string()
+            }
+        }
+    };
+
+    let use_local = local_asr::is_local_provider(&stt_provider);
+    let use_hybrid = local_asr::is_hybrid_provider(&stt_provider) || (use_local && mode_hybrid);
+    let is_bengali_gemini = stt_provider == "gemini";
+    let stt_model = context_mode
+        .map(|m| m.stt_model.trim())
+        .filter(|s| !s.is_empty() && *s != "tinyasr:bn" && *s != "gemini-auto-fallback")
+        .unwrap_or("")
+        .to_string();
+    let is_coding = language == "bn-IN-tech"
+        || context_mode
+            .map(|m| {
+                let n = m.name.to_lowercase();
+                n.contains("code") || n.contains("coding")
+            })
+            .unwrap_or(false);
+
+    EffectiveDictationConfig {
+        language,
+        stt_provider,
+        stt_model,
+        use_local,
+        use_hybrid,
+        is_bengali_gemini,
+        is_coding,
+    }
+}
+
 /// Runs fast Banglish & punctuation cleanup on a raw local TinyASR transcript
 /// using the user's configured cleanup provider (`smart_hybrid_cleaner_provider`:
 /// "auto" | "cerebras" | "groq" | "gemini") with graceful fallback to raw text.
+/// Returns `(cleaned, provider, model, thinking_level, latency_ms)`.
 async fn run_hybrid_cleanup(
     cfg: &Config,
     transcript: &str,
     vocabulary: &[String],
-) -> (String, String, String, u64) {
+) -> (String, String, String, Option<String>, u64) {
     let order = local_asr::hybrid_cleaner_order(
         &cfg.smart_hybrid_cleaner_provider,
         cfg.has_cerebras_key(),
@@ -4912,7 +5179,7 @@ async fn run_hybrid_cleanup(
     );
     if order.is_empty() {
         tracing::info!("hybrid cleanup: no cloud API key configured; keeping raw TinyASR text");
-        return (transcript.to_string(), String::new(), String::new(), 0);
+        return (transcript.to_string(), String::new(), String::new(), None, 0);
     }
 
     let mut prompt = local_asr::HYBRID_BANGLISH_CLEANUP_PROMPT.to_string();
@@ -4937,7 +5204,7 @@ async fn run_hybrid_cleanup(
             "gemini" => {
                 gemini::post_process(
                     cfg,
-                    "gemini-3.8-flash",
+                    "gemini-3.5-flash-lite",
                     &prompt,
                     transcript,
                     Some("minimal"),
@@ -4948,23 +5215,25 @@ async fn run_hybrid_cleanup(
         };
         match res {
             Ok(out) if !out.trim().is_empty() => {
-                let model_used = match prov {
+                let (model_used, thinking_used) = match prov {
                     "cerebras" => {
                         let m = cfg.cerebras_model.trim();
-                        if m.is_empty() {
+                        let name = if m.is_empty() {
                             groq::DEFAULT_CEREBRAS_MODEL.to_string()
                         } else {
                             m.to_string()
-                        }
+                        };
+                        (name, None)
                     }
-                    "groq" => cfg.chat_model.clone(),
-                    "gemini" => "gemini-3.8-flash".to_string(),
-                    _ => prov.to_string(),
+                    "groq" => (cfg.chat_model.clone(), None),
+                    "gemini" => ("gemini-3.5-flash-lite".to_string(), Some("minimal".to_string())),
+                    _ => (prov.to_string(), None),
                 };
                 return (
                     out.trim().to_string(),
                     prov.to_string(),
                     model_used,
+                    thinking_used,
                     t0.elapsed().as_millis() as u64,
                 );
             }
@@ -4974,7 +5243,7 @@ async fn run_hybrid_cleanup(
     }
 
     tracing::warn!("hybrid cleanup: all configured providers failed; keeping raw TinyASR text");
-    (transcript.to_string(), String::new(), String::new(), t0.elapsed().as_millis() as u64)
+    (transcript.to_string(), String::new(), String::new(), None, t0.elapsed().as_millis() as u64)
 }
 
 async fn process_pipeline(
@@ -5046,17 +5315,24 @@ async fn process_pipeline(
         .map(|m| m.default_phase1_mode.as_str())
         .unwrap_or("smart");
 
-    let use_local = local_asr::is_local_provider(&cfg.stt_provider);
-    let use_hybrid = local_asr::is_hybrid_provider(&cfg.stt_provider);
-    let is_bengali_gemini = !use_local && (cfg.language == "bn-IN" || cfg.language == "bn-IN-tech");
-    let is_coding = cfg.language == "bn-IN-tech" || context_mode.as_ref().map(|m| m.name.to_lowercase().contains("code")).unwrap_or(false);
+    let eff = resolve_effective_dictation_config(&cfg, context_mode.as_ref());
+    let use_local = eff.use_local;
+    let use_hybrid = eff.use_hybrid;
+    let is_bengali_gemini = eff.is_bengali_gemini;
+    let is_coding = eff.is_coding;
 
     let mut model_used = if use_local {
         "bn.tzf".to_string()
     } else if is_bengali_gemini {
-        "gemini-3.5-transcribe".to_string()
+        if eff.stt_model.is_empty() {
+            "gemini-3.5-transcribe".to_string()
+        } else {
+            eff.stt_model.clone()
+        }
+    } else if eff.stt_model.is_empty() {
+        cfg.stt_model.clone()
     } else {
-        "whisper-large-v3".to_string()
+        eff.stt_model.clone()
     };
 
     let t_stt_start = Instant::now();
@@ -5159,7 +5435,7 @@ async fn process_pipeline(
             &vocabulary,
             is_coding,
             Some(phase1_mode),
-            None,
+            if eff.stt_model.is_empty() { None } else { Some(eff.stt_model.as_str()) },
             fallback_cb,
         ).await {
             Ok((t, used_model)) => {
@@ -5175,8 +5451,13 @@ async fn process_pipeline(
             }
         }
     } else {
-        match groq::transcribe(&cfg, primary_audio.to_vec(), &vocabulary, Some(notify_rl)).await {
-            Ok(t) => t,
+        let pref_groq = if eff.stt_model.is_empty() { None } else { Some(eff.stt_model.as_str()) };
+        let lang_opt = if eff.language == "auto" { None } else { Some(eff.language.as_str()) };
+        match groq::transcribe_with_model(&cfg, primary_audio.to_vec(), &vocabulary, pref_groq, lang_opt, Some(notify_rl)).await {
+            Ok((t, used_model)) => {
+                model_used = used_model;
+                t
+            }
             Err(e) => {
                 tracing::error!("STT failed: {e:#}");
                 emit_status(&app, "error", Some(format!("STT: {e:#}")));
@@ -5202,7 +5483,7 @@ async fn process_pipeline(
     } else if is_bengali_gemini {
         vec!["bn-IN".to_string(), "en-IN".to_string()]
     } else {
-        vec![cfg.language.clone()]
+        vec![eff.language.clone()]
     };
 
     let transcription_try_id = db::save_transcription_try(
@@ -5246,21 +5527,34 @@ async fn process_pipeline(
         let cm = context_mode.as_ref().unwrap();
         emit_status(&app, "processing", Some(format!("Formatting with {}...", cm.phase2_provider)));
         let t_p2_start = Instant::now();
-        let p2_result = if cm.phase2_provider.to_lowercase() == "gemini" {
-            gemini::post_process(
+        let prov_lc = cm.phase2_provider.trim().to_ascii_lowercase();
+        let eff_p2_model = model_registry::migrate_legacy_model(&prov_lc, &cm.phase2_model)
+            .unwrap_or(&cm.phase2_model)
+            .to_string();
+        let mut p2_prompt = cm.system_prompt.clone();
+        if use_local && model_registry::is_bengali_lang(&eff.language) {
+            p2_prompt.push_str("\nNote: Preserve standard Bengali words in Bengali script (বাংলা) and convert phonetically transliterated English tech/loanwords back to English script where appropriate.");
+        }
+        let p2_result = match prov_lc.as_str() {
+            "gemini" => gemini::post_process(
                 &cfg,
-                &cm.phase2_model,
-                &cm.system_prompt,
+                &eff_p2_model,
+                &p2_prompt,
                 &transcript,
                 cm.thinking_level.as_deref(),
-            ).await
-        } else {
-            groq::post_process(
+            ).await,
+            "cerebras" => groq::cerebras_post_process(
                 &cfg,
-                &cm.phase2_model,
-                &cm.system_prompt,
+                &eff_p2_model,
+                &p2_prompt,
                 &transcript,
-            ).await
+            ).await,
+            _ => groq::post_process(
+                &cfg,
+                &eff_p2_model,
+                &p2_prompt,
+                &transcript,
+            ).await,
         };
         let p2_latency_ms = t_p2_start.elapsed().as_millis() as u64;
 
@@ -5272,9 +5566,9 @@ async fn process_pipeline(
                     transcription_try_id,
                     &cm.name,
                     &cm.phase2_provider,
-                    &cm.phase2_model,
+                    &eff_p2_model,
                     cm.thinking_level.as_deref(),
-                    &cm.system_prompt,
+                    &p2_prompt,
                     &output,
                     p2_latency_ms,
                 );
@@ -5292,7 +5586,7 @@ async fn process_pipeline(
         }
     } else if use_hybrid {
         emit_status(&app, "processing", Some("Cleaning up transcript...".into()));
-        let (hy_out, hy_prov, hy_model, hy_ms) =
+        let (hy_out, hy_prov, hy_model, hy_thinking, hy_ms) =
             run_hybrid_cleanup(&cfg, &transcript, &vocabulary).await;
         if !hy_prov.is_empty() && hy_out != transcript {
             let _ = db::save_post_process_try(
@@ -5302,7 +5596,7 @@ async fn process_pipeline(
                 "Smart Hybrid Banglish Cleanup",
                 &hy_prov,
                 &hy_model,
-                None,
+                hy_thinking.as_deref(),
                 local_asr::HYBRID_BANGLISH_CLEANUP_PROMPT,
                 &hy_out,
                 hy_ms,

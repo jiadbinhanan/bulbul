@@ -173,10 +173,15 @@ CREATE TABLE IF NOT EXISTS context_modes (
     default_phase1_mode     TEXT NOT NULL DEFAULT 'SMART',
     phase2_enabled          INTEGER NOT NULL DEFAULT 1,
     phase2_provider         TEXT NOT NULL DEFAULT 'gemini',
-    phase2_model            TEXT NOT NULL DEFAULT 'gemini-3.8-flash',
-    thinking_level          TEXT DEFAULT 'medium',
+    phase2_model            TEXT NOT NULL DEFAULT 'gemini-3.5-flash-lite',
+    thinking_level          TEXT DEFAULT 'low',
     hotkey                  TEXT,
     sort_order              INTEGER NOT NULL DEFAULT 0,
+    language                TEXT NOT NULL DEFAULT 'auto',
+    stt_provider            TEXT NOT NULL DEFAULT 'auto',
+    stt_model               TEXT NOT NULL DEFAULT '',
+    hybrid_cleanup_enabled  INTEGER NOT NULL DEFAULT 0,
+    app_patterns_json       TEXT NOT NULL DEFAULT '[]',
     created_at              INTEGER NOT NULL,
     updated_at              INTEGER,
     deleted_at              INTEGER
@@ -349,6 +354,30 @@ fn migrate(conn: &Connection) -> Result<()> {
     let _ = conn.execute("ALTER TABLE vocabulary_profiles ADD COLUMN deleted_at INTEGER", []);
     let _ = conn.execute("ALTER TABLE context_modes ADD COLUMN updated_at INTEGER", []);
     let _ = conn.execute("ALTER TABLE context_modes ADD COLUMN deleted_at INTEGER", []);
+    // Phase 7(e): Mode-centric STT & language configuration columns.
+    let _ = conn.execute("ALTER TABLE context_modes ADD COLUMN language TEXT NOT NULL DEFAULT 'auto'", []);
+    let _ = conn.execute("ALTER TABLE context_modes ADD COLUMN stt_provider TEXT NOT NULL DEFAULT 'auto'", []);
+    let _ = conn.execute("ALTER TABLE context_modes ADD COLUMN stt_model TEXT NOT NULL DEFAULT ''", []);
+    let _ = conn.execute("ALTER TABLE context_modes ADD COLUMN hybrid_cleanup_enabled INTEGER NOT NULL DEFAULT 0", []);
+    let _ = conn.execute("ALTER TABLE context_modes ADD COLUMN app_patterns_json TEXT NOT NULL DEFAULT '[]'", []);
+    // Auto-migrate retired/deprecated phase2_model IDs (Dec 2026).
+    let _ = conn.execute(
+        "UPDATE context_modes SET phase2_model = 'qwen/qwen3.8-27b' \
+         WHERE LOWER(phase2_provider) = 'groq' AND LOWER(phase2_model) IN \
+         ('llama-3.3-70b-versatile', 'llama-3.1-8b-instant', 'qwen-2.5-32b', 'deepseek-r1-distill-llama-70b', 'qwen/qwen3.6-27b')",
+        [],
+    );
+    let _ = conn.execute(
+        "UPDATE context_modes SET phase2_model = 'gemini-3.5-flash-lite' \
+         WHERE LOWER(phase2_provider) = 'gemini' AND LOWER(phase2_model) IN \
+         ('gemini-2.5-flash', 'gemini-3.5-flash', 'gemini-3.6-flash')",
+        [],
+    );
+    let _ = conn.execute(
+        "UPDATE context_modes SET phase2_model = 'gemini-3.8-flash' \
+         WHERE LOWER(phase2_provider) = 'gemini' AND LOWER(phase2_model) = 'gemini-2.5-pro'",
+        [],
+    );
     let _ = conn.execute("CREATE INDEX IF NOT EXISTS idx_recordings_deleted ON recordings(deleted_at)", []);
     let _ = sync_legacy_dictations_from_recordings(conn);
     Ok(())
@@ -587,7 +616,7 @@ fn seed_default_context_modes(conn: &Connection) -> Result<()> {
             "SMART",
             1,
             "groq",
-            "llama-3.3-70b-versatile",
+            "qwen/qwen3.8-27b",
             None,
             4,
         ),
@@ -2470,6 +2499,14 @@ pub struct VocabularyProfileRow {
     pub deleted_at: Option<i64>,
 }
 
+fn default_mode_auto() -> String {
+    "auto".to_string()
+}
+
+fn default_app_patterns_json() -> String {
+    "[]".to_string()
+}
+
 #[derive(Debug, Serialize, Deserialize, Clone)]
 pub struct ContextModeRow {
     pub id: i64,
@@ -2483,6 +2520,16 @@ pub struct ContextModeRow {
     pub thinking_level: Option<String>,
     pub hotkey: Option<String>,
     pub sort_order: i64,
+    #[serde(default = "default_mode_auto")]
+    pub language: String,
+    #[serde(default = "default_mode_auto")]
+    pub stt_provider: String,
+    #[serde(default)]
+    pub stt_model: String,
+    #[serde(default)]
+    pub hybrid_cleanup_enabled: bool,
+    #[serde(default = "default_app_patterns_json")]
+    pub app_patterns_json: String,
     pub created_at: i64,
     pub updated_at: Option<i64>,
     pub deleted_at: Option<i64>,
@@ -3065,33 +3112,40 @@ pub fn get_active_vocabulary_terms(db: &Db) -> Result<(Vec<String>, Vec<i64>)> {
     Ok((all_terms, profile_ids))
 }
 
+fn map_context_mode_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<ContextModeRow> {
+    Ok(ContextModeRow {
+        id: row.get(0)?,
+        name: row.get(1)?,
+        icon: row.get(2)?,
+        system_prompt: row.get(3)?,
+        default_phase1_mode: row.get(4)?,
+        phase2_enabled: row.get::<_, i64>(5)? != 0,
+        phase2_provider: row.get(6)?,
+        phase2_model: row.get(7)?,
+        thinking_level: row.get(8)?,
+        hotkey: row.get(9)?,
+        sort_order: row.get(10)?,
+        language: row.get::<_, Option<String>>(11)?.unwrap_or_else(|| "auto".to_string()),
+        stt_provider: row.get::<_, Option<String>>(12)?.unwrap_or_else(|| "auto".to_string()),
+        stt_model: row.get::<_, Option<String>>(13)?.unwrap_or_default(),
+        hybrid_cleanup_enabled: row.get::<_, Option<i64>>(14)?.unwrap_or(0) != 0,
+        app_patterns_json: row.get::<_, Option<String>>(15)?.unwrap_or_else(|| "[]".to_string()),
+        created_at: row.get(16)?,
+        updated_at: row.get(17)?,
+        deleted_at: row.get(18)?,
+    })
+}
+
 pub fn list_context_modes(db: &Db) -> Result<Vec<ContextModeRow>> {
     let conn = db.lock();
     let mut stmt = conn.prepare(
-        "SELECT id, name, icon, system_prompt, default_phase1_mode, phase2_enabled, phase2_provider, phase2_model, thinking_level, hotkey, sort_order, created_at, updated_at, deleted_at
+        "SELECT id, name, icon, system_prompt, default_phase1_mode, phase2_enabled, phase2_provider, phase2_model, thinking_level, hotkey, sort_order, language, stt_provider, stt_model, hybrid_cleanup_enabled, app_patterns_json, created_at, updated_at, deleted_at
          FROM context_modes
          WHERE deleted_at IS NULL
          ORDER BY sort_order ASC, id ASC",
     )?;
     let rows = stmt
-        .query_map([], |row| {
-            Ok(ContextModeRow {
-                id: row.get(0)?,
-                name: row.get(1)?,
-                icon: row.get(2)?,
-                system_prompt: row.get(3)?,
-                default_phase1_mode: row.get(4)?,
-                phase2_enabled: row.get::<_, i64>(5)? != 0,
-                phase2_provider: row.get(6)?,
-                phase2_model: row.get(7)?,
-                thinking_level: row.get(8)?,
-                hotkey: row.get(9)?,
-                sort_order: row.get(10)?,
-                created_at: row.get(11)?,
-                updated_at: row.get(12)?,
-                deleted_at: row.get(13)?,
-            })
-        })?
+        .query_map([], map_context_mode_row)?
         .collect::<Result<Vec<_>, _>>()?;
     Ok(rows)
 }
@@ -3099,34 +3153,18 @@ pub fn list_context_modes(db: &Db) -> Result<Vec<ContextModeRow>> {
 pub fn get_context_mode(db: &Db, id: i64) -> Result<Option<ContextModeRow>> {
     let conn = db.lock();
     let mut stmt = conn.prepare(
-        "SELECT id, name, icon, system_prompt, default_phase1_mode, phase2_enabled, phase2_provider, phase2_model, thinking_level, hotkey, sort_order, created_at, updated_at, deleted_at
+        "SELECT id, name, icon, system_prompt, default_phase1_mode, phase2_enabled, phase2_provider, phase2_model, thinking_level, hotkey, sort_order, language, stt_provider, stt_model, hybrid_cleanup_enabled, app_patterns_json, created_at, updated_at, deleted_at
          FROM context_modes
          WHERE id = ?",
     )?;
-    let mut iter = stmt.query_map([id], |row| {
-        Ok(ContextModeRow {
-            id: row.get(0)?,
-            name: row.get(1)?,
-            icon: row.get(2)?,
-            system_prompt: row.get(3)?,
-            default_phase1_mode: row.get(4)?,
-            phase2_enabled: row.get::<_, i64>(5)? != 0,
-            phase2_provider: row.get(6)?,
-            phase2_model: row.get(7)?,
-            thinking_level: row.get(8)?,
-            hotkey: row.get(9)?,
-            sort_order: row.get(10)?,
-            created_at: row.get(11)?,
-            updated_at: row.get(12)?,
-            deleted_at: row.get(13)?,
-        })
-    })?;
+    let mut iter = stmt.query_map([id], map_context_mode_row)?;
     match iter.next() {
         Some(Ok(m)) => Ok(Some(m)),
         _ => Ok(None),
     }
 }
 
+#[allow(clippy::too_many_arguments)]
 pub fn save_context_mode(
     db: &Db,
     id: Option<i64>,
@@ -3141,26 +3179,69 @@ pub fn save_context_mode(
     hotkey: Option<&str>,
     sort_order: i64,
 ) -> Result<i64> {
+    let existing = id.and_then(|mid| get_context_mode(db, mid).ok().flatten());
+    save_context_mode_full(
+        db,
+        id,
+        name,
+        icon,
+        system_prompt,
+        default_phase1_mode,
+        phase2_enabled,
+        phase2_provider,
+        phase2_model,
+        thinking_level,
+        hotkey,
+        sort_order,
+        existing.as_ref().map(|m| m.language.as_str()).unwrap_or("auto"),
+        existing.as_ref().map(|m| m.stt_provider.as_str()).unwrap_or("auto"),
+        existing.as_ref().map(|m| m.stt_model.as_str()).unwrap_or(""),
+        existing.as_ref().map(|m| m.hybrid_cleanup_enabled).unwrap_or(false),
+        existing.as_ref().map(|m| m.app_patterns_json.as_str()).unwrap_or("[]"),
+    )
+}
+
+#[allow(clippy::too_many_arguments)]
+pub fn save_context_mode_full(
+    db: &Db,
+    id: Option<i64>,
+    name: &str,
+    icon: &str,
+    system_prompt: &str,
+    default_phase1_mode: &str,
+    phase2_enabled: bool,
+    phase2_provider: &str,
+    phase2_model: &str,
+    thinking_level: Option<&str>,
+    hotkey: Option<&str>,
+    sort_order: i64,
+    language: &str,
+    stt_provider: &str,
+    stt_model: &str,
+    hybrid_cleanup_enabled: bool,
+    app_patterns_json: &str,
+) -> Result<i64> {
     let now = SystemTime::now()
         .duration_since(UNIX_EPOCH)
         .map(|d| d.as_secs() as i64)
         .unwrap_or(0);
     let conn = db.lock();
     let p2_int = if phase2_enabled { 1 } else { 0 };
+    let hy_int = if hybrid_cleanup_enabled { 1 } else { 0 };
     if let Some(id) = id {
         conn.execute(
             "UPDATE context_modes
-             SET name = ?, icon = ?, system_prompt = ?, default_phase1_mode = ?, phase2_enabled = ?, phase2_provider = ?, phase2_model = ?, thinking_level = ?, hotkey = ?, sort_order = ?, updated_at = ?
+             SET name = ?, icon = ?, system_prompt = ?, default_phase1_mode = ?, phase2_enabled = ?, phase2_provider = ?, phase2_model = ?, thinking_level = ?, hotkey = ?, sort_order = ?, language = ?, stt_provider = ?, stt_model = ?, hybrid_cleanup_enabled = ?, app_patterns_json = ?, updated_at = ?
              WHERE id = ?",
-            params![name, icon, system_prompt, default_phase1_mode, p2_int, phase2_provider, phase2_model, thinking_level, hotkey, sort_order, now, id],
+            params![name, icon, system_prompt, default_phase1_mode, p2_int, phase2_provider, phase2_model, thinking_level, hotkey, sort_order, language, stt_provider, stt_model, hy_int, app_patterns_json, now, id],
         )?;
         Ok(id)
     } else {
         conn.execute(
             "INSERT INTO context_modes
-                (name, icon, system_prompt, default_phase1_mode, phase2_enabled, phase2_provider, phase2_model, thinking_level, hotkey, sort_order, created_at, updated_at)
-             VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
-            params![name, icon, system_prompt, default_phase1_mode, p2_int, phase2_provider, phase2_model, thinking_level, hotkey, sort_order, now, now],
+                (name, icon, system_prompt, default_phase1_mode, phase2_enabled, phase2_provider, phase2_model, thinking_level, hotkey, sort_order, language, stt_provider, stt_model, hybrid_cleanup_enabled, app_patterns_json, created_at, updated_at)
+             VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+            params![name, icon, system_prompt, default_phase1_mode, p2_int, phase2_provider, phase2_model, thinking_level, hotkey, sort_order, language, stt_provider, stt_model, hy_int, app_patterns_json, now, now],
         )?;
         Ok(conn.last_insert_rowid())
     }

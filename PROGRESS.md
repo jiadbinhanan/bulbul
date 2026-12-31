@@ -336,3 +336,27 @@
   - `PROGRESS.md`
 - **Deviations from the prompt:** User requested committing these verified desktop fixes first before starting the Context Modes / Model Registry / Android parity overhaul (`Phase 7(e)`–`7(g)`).
 - **Ready for next phase?** Yes — proceeding to `Phase 7(e)` (Shared Model Registry & Mode-Centric Backend Fixes).
+
+## Phase 7(e) — Shared Model Registry & Mode-Centric Backend Fixes
+- **Status:** PASS
+- **Commands run:**
+  - `cargo test --manifest-path "D:\Software Projects\Bulbul\src-tauri\Cargo.toml" --offline --lib`
+  - `cargo build --manifest-path "D:\Software Projects\Bulbul\src-tauri\Cargo.toml" --offline --features custom-protocol`
+- **Key output:**
+  - Created `src-tauri/src/model_registry.rs`: curated late-December 2026 catalog (`tinyasr:bn`, `gemini-3.5-transcribe`, `gemini-3.5-flash-lite`, `gemini-3.8-flash`, `gemini-4-hydrogen`, paid-only `gemini-4-neon`/`gemini-4-carbon`, Groq `whisper-large-v3-turbo`/`whisper-large-v3`/`qwen/qwen3.8-27b`/`openai/gpt-oss-20b`/`openai/gpt-oss-120b`, Cerebras `gpt-oss-120b`/`qwen-3.8-27b`/`inkling-2-small`), legacy model migration helper, live `GET /v1beta/models` Gemini discovery + concurrent Gemini/Groq/Cerebras refresh cached to `model_registry.json`, and language-aware `recommend_stt_for_language()`.
+  - Updated `src-tauri/src/local_asr.rs`: added `normalize_bengali_punctuation()` (collapses TinyASR `।.` / `। .` / `।।` artifacts while preserving `...` ellipses and decimals), wired into `join_words()`.
+  - Updated `src-tauri/src/db.rs`: extended `context_modes` schema and `ContextModeRow` with `#[serde(default)]` columns (`language`, `stt_provider`, `stt_model`, `hybrid_cleanup_enabled`, `app_patterns_json`), added idempotent `ALTER TABLE` migrations + automatic SQL migration of retired/deprecated `phase2_model` IDs, fixed `"Direct Translation"` seed from retired `llama-3.3-70b-versatile` to `qwen/qwen3.8-27b`, and added `save_context_mode_full()` while keeping `save_context_mode()` backward-compatible for `webdav.rs`.
+  - Updated `src-tauri/src/gemini.rs`: updated `GEMINI_FALLBACK_MODELS` to `["gemini-3.5-transcribe", "gemini-4-hydrogen", "gemini-3.8-flash", "gemini-3.5-flash-lite"]` (dropped deprecated `gemini-3.6-flash` and `gemini-3.5-flash`).
+  - Updated `src-tauri/src/groq.rs`: added `transcribe_with_model()` (honors explicit Whisper model and region-stripped language override) and `cerebras_post_process()` (no cleanup anti-expansion guard for Phase 2 prompts).
+  - Updated `src-tauri/src/desktop.rs`: registered `model_registry` and added Tauri commands `list_gemini_models`, `get_model_registry`, `refresh_model_registry`, and `get_stt_recommendations`; added `resolve_effective_dictation_config()` shared across `DictationPressed`, `DictationReleased`, and `process_pipeline`; fixed `is_coding` to match `"coding"` and `"code"`; added Cerebras branch + legacy migration in Phase 2 & `rerun_post_process`; updated `run_hybrid_cleanup` to `gemini-3.5-flash-lite` and accurate `thinking_level = Some("minimal")` logging; updated `rerun_transcription` to honor Groq model/language and support WAV-based `tinyasr`; broadcast `config-changed`, `context-modes-changed`, and `model-registry-updated` events.
+  - **Verification:** **40/40** Rust unit tests passed (`2.93s`, 4 new `model_registry` tests + `normalize_bengali_punctuation` assertion); `bulbul.exe` built cleanly (`1m 01s`, **0 errors**).
+- **Files created or changed:**
+  - `src-tauri/src/model_registry.rs` (new)
+  - `src-tauri/src/local_asr.rs`
+  - `src-tauri/src/gemini.rs`
+  - `src-tauri/src/groq.rs`
+  - `src-tauri/src/db.rs`
+  - `src-tauri/src/desktop.rs`
+  - `PROGRESS.md`
+- **Deviations from the prompt:** Kept backward-compatible `save_context_mode` optional args so the untouched frontend continues compiling cleanly until `Phase 7(f)`. Note: pure-Rust Ogg Opus decode for `rerun_transcription` with `tinyasr` remains scoped for optional `Phase 7(h)`.
+- **Ready for next phase?** Yes — ready for `Phase 7(f)` (Unified Frontend Overhaul: Context Modes Studio, History Rerun Modals, Settings cleanup, Overlay sync, Onboarding cleanup).

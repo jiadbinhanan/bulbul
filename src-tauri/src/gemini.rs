@@ -37,16 +37,16 @@ fn shared_client() -> &'static reqwest::Client {
     CLIENT.get_or_init(reqwest::Client::new)
 }
 
-/// Ordered fallback list for Google Gemini speech-to-text models.
+/// Ordered fallback list for Google Gemini speech-to-text models (Dec 2026).
 /// Strict fallback order:
-/// 1. `gemini-3.5-transcribe` (primary specialized transcription model)
-/// 2. `gemini-3.6-flash` (fastest multimodal fallback)
-/// 3. `gemini-3.5-flash` (standard multimodal fallback)
-/// 4. `gemini-3.5-flash-lite` (lightweight resilient fallback)
+/// 1. `gemini-3.5-transcribe` (primary specialized transcription model, free tier)
+/// 2. `gemini-4-hydrogen` (latest Gemini 4 fast multimodal w/ audio, free tier)
+/// 3. `gemini-3.8-flash` (strong multimodal Flash fallback, free tier)
+/// 4. `gemini-3.5-flash-lite` (ultra-lightweight resilient fallback, free tier)
 pub const GEMINI_FALLBACK_MODELS: &[&str] = &[
     "gemini-3.5-transcribe",
-    "gemini-3.6-flash",
-    "gemini-3.5-flash",
+    "gemini-4-hydrogen",
+    "gemini-3.8-flash",
     "gemini-3.5-flash-lite",
 ];
 
@@ -54,8 +54,8 @@ pub const GEMINI_FALLBACK_MODELS: &[&str] = &[
 pub fn short_model_name(model: &str) -> &str {
     match model {
         "gemini-3.5-transcribe" => "3.5-transcribe",
-        "gemini-3.6-flash" => "3.6-flash",
-        "gemini-3.5-flash" => "3.5-flash",
+        "gemini-4-hydrogen" => "4-hydrogen",
+        "gemini-3.8-flash" => "3.8-flash",
         "gemini-3.5-flash-lite" => "3.5-flash-lite",
         other => other.strip_prefix("gemini-").unwrap_or(other),
     }

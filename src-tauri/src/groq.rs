@@ -266,19 +266,46 @@ pub async fn transcribe(
     vocabulary: &[String],
     notify: Option<&RetryNotify<'_>>,
 ) -> Result<String> {
+    let (text, _) = transcribe_with_model(cfg, wav_bytes, vocabulary, None, None, notify).await?;
+    Ok(text)
+}
+
+/// Transcribes audio via Groq Whisper honoring an explicit `preferred_model`
+/// and optional `lang_override` (used by History reruns and Mode-centric routing).
+/// Returns `(transcript, model_used)`.
+pub async fn transcribe_with_model(
+    cfg: &Config,
+    wav_bytes: Vec<u8>,
+    vocabulary: &[String],
+    preferred_model: Option<&str>,
+    lang_override: Option<&str>,
+    notify: Option<&RetryNotify<'_>>,
+) -> Result<(String, String)> {
     if !cfg.has_api_key() {
         return Err(anyhow!("Groq API key not set"));
     }
     let _ = notify; // the STT chain fails fast to the next model; no backoff to report
     let client = shared_client();
     let url = format!("{BASE_URL}/audio/transcriptions");
-    let chain = stt_chain(cfg);
+    let mut chain: Vec<String> = Vec::new();
+    if let Some(pref) = preferred_model.map(str::trim).filter(|s| !s.is_empty()) {
+        chain.push(pref.to_string());
+    }
+    for m in stt_chain(cfg) {
+        if !chain.iter().any(|c| c == &m) {
+            chain.push(m);
+        }
+    }
 
     // Whisper auto-detects language when the field is omitted; pass it only when
-    // the user picked a specific ISO-639-1 code. Same for every model attempt.
-    let lang = cfg.language.trim();
-    let lang = if !lang.is_empty() && lang != "auto" {
-        Some(lang.to_string())
+    // the user picked a specific ISO-639-1 code. Strip region suffixes like `bn-IN` -> `bn`.
+    let raw_lang = lang_override
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .unwrap_or_else(|| cfg.language.trim());
+    let lang = if !raw_lang.is_empty() && !raw_lang.eq_ignore_ascii_case("auto") {
+        let base = raw_lang.split(&['-', '_'][..]).next().unwrap_or(raw_lang);
+        Some(base.to_ascii_lowercase())
     } else {
         None
     };
@@ -295,15 +322,8 @@ pub async fn transcribe(
         Some(joined)
     };
 
-    // Try each Whisper model in turn. A failure — a decommissioned model, a
-    // rate limit, a 5xx, a network blip — falls straight through to the next
-    // (each has its own rate bucket). STT has no "raw" floor: with no transcript
-    // there's nothing to inject, so if every model fails the last error
-    // propagates and the dictation surfaces an error.
     let mut last_err = None;
     for model in &chain {
-        // Rebuilt per attempt: a multipart Form is consumed on send, so the
-        // wav bytes are cloned for each model tried.
         let make = || {
             let (file_name, mime_type) = if wav_bytes.starts_with(b"OggS") {
                 ("recording.ogg", "audio/ogg")
@@ -331,7 +351,7 @@ pub async fn transcribe(
         };
         match send_once(make).await {
             Ok(body) => match serde_json::from_str::<TranscriptionResponse>(&body) {
-                Ok(parsed) => return Ok(parsed.text.trim().to_string()),
+                Ok(parsed) => return Ok((parsed.text.trim().to_string(), model.clone())),
                 Err(e) => {
                     tracing::warn!("STT: model {model} gave unparseable body ({e:#}): {body}; trying next");
                     last_err = Some(anyhow!("STT parse error: {e}"));
@@ -1067,6 +1087,55 @@ pub async fn post_process(
         .map(|c| c.message.content)
         .unwrap_or_default();
 
+    Ok(strip_reasoning(&text).trim().to_string())
+}
+
+/// Runs a Phase 2 LLM post-processing pass using Cerebras Cloud (OpenAI-compatible)
+/// without the cleanup anti-expansion guard, so prompts that restructure or translate
+/// text work cleanly.
+pub async fn cerebras_post_process(
+    cfg: &Config,
+    model: &str,
+    system_prompt: &str,
+    user_input: &str,
+) -> Result<String> {
+    let key = cfg.cerebras_api_key.trim();
+    if key.is_empty() {
+        return Err(anyhow!("Cerebras API key not set for Phase 2 post-processing."));
+    }
+    let model_name = {
+        let m = model.trim();
+        if !m.is_empty() {
+            m
+        } else {
+            let cm = cfg.cerebras_model.trim();
+            if cm.is_empty() { DEFAULT_CEREBRAS_MODEL } else { cm }
+        }
+    };
+    let client = shared_client();
+    let url = format!("{CEREBRAS_BASE_URL}/chat/completions");
+    let request = ChatRequest {
+        model: model_name,
+        messages: vec![
+            ChatMessage { role: "system", content: system_prompt.to_string() },
+            ChatMessage { role: "user", content: user_input.to_string() },
+        ],
+        temperature: 0.3,
+        reasoning_effort: reasoning_effort_for(model_name),
+        max_tokens: Some(2000),
+    };
+    let make = || client.post(url.as_str()).bearer_auth(key).json(&request);
+    let body = send_once(make)
+        .await
+        .context("sending Phase 2 post-processing request to Cerebras")?;
+    let parsed: ChatResponse = serde_json::from_str(&body)
+        .with_context(|| format!("parsing Cerebras post-process response: {body}"))?;
+    let text = parsed
+        .choices
+        .into_iter()
+        .next()
+        .map(|c| c.message.content)
+        .unwrap_or_default();
     Ok(strip_reasoning(&text).trim().to_string())
 }
 
