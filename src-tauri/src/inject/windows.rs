@@ -6,8 +6,9 @@ use std::thread;
 use std::time::Duration;
 use windows::Win32::UI::Input::KeyboardAndMouse::{
     GetAsyncKeyState, SendInput, INPUT, INPUT_0, INPUT_KEYBOARD, KEYBDINPUT, KEYBD_EVENT_FLAGS,
-    KEYEVENTF_KEYUP, KEYEVENTF_UNICODE, VIRTUAL_KEY, VK_BACK, VK_C, VK_CONTROL, VK_LEFT, VK_LWIN,
-    VK_MENU, VK_RETURN, VK_RWIN, VK_SHIFT, VK_V,
+    KEYEVENTF_EXTENDEDKEY, KEYEVENTF_KEYUP, KEYEVENTF_UNICODE, VIRTUAL_KEY, VK_BACK, VK_C,
+    VK_CONTROL, VK_LCONTROL, VK_LEFT, VK_LMENU, VK_LSHIFT, VK_LWIN, VK_MENU, VK_RCONTROL,
+    VK_RETURN, VK_RMENU, VK_RSHIFT, VK_RWIN, VK_SHIFT, VK_V,
 };
 
 /// Inject text into the focused application via clipboard + Ctrl+V.
@@ -43,7 +44,7 @@ pub fn inject_text(text: &str) -> Result<()> {
     drop(clipboard);
     if let Some(prev) = previous {
         thread::spawn(move || {
-            thread::sleep(Duration::from_millis(150));
+            thread::sleep(Duration::from_millis(650));
             let Ok(mut cb) = arboard::Clipboard::new() else {
                 return;
             };
@@ -51,10 +52,7 @@ pub fn inject_text(text: &str) -> Result<()> {
                 Ok(current) if current == payload => {
                     let _ = cb.set_text(prev);
                 }
-                _ => {
-                    // Clipboard was touched by user or another flow — leave
-                    // their content alone.
-                }
+                _ => {}
             }
         });
     }
@@ -129,43 +127,111 @@ pub fn send_backspaces(count: usize) -> Result<()> {
     send_inputs_batched(&events)
 }
 
+/// Waits briefly for physically held hotkey modifiers (Alt/Ctrl/Shift/Win)
+/// to be released so synthetic `Ctrl+V` never degrades into `Alt+Ctrl+V` or `Ctrl+Shift+V`.
+fn wait_for_modifiers_up(max_ms: u64) {
+    let deadline = std::time::Instant::now() + Duration::from_millis(max_ms);
+    let mods = [
+        VK_MENU, VK_LMENU, VK_RMENU, VK_CONTROL, VK_LCONTROL, VK_RCONTROL, VK_SHIFT, VK_LSHIFT,
+        VK_RSHIFT, VK_LWIN, VK_RWIN,
+    ];
+    while std::time::Instant::now() < deadline {
+        let any_down = mods
+            .iter()
+            .any(|vk| (unsafe { GetAsyncKeyState(vk.0 as i32) } as u16 & 0x8000) != 0);
+        if !any_down {
+            return;
+        }
+        thread::sleep(Duration::from_millis(10));
+    }
+}
+
+fn push_all_modifier_ups(events: &mut Vec<INPUT>) {
+    for vk in [
+        VK_LWIN, VK_RWIN, VK_LMENU, VK_RMENU, VK_MENU, VK_LCONTROL, VK_RCONTROL, VK_CONTROL,
+        VK_LSHIFT, VK_RSHIFT, VK_SHIFT,
+    ] {
+        events.push(key_input(vk, true));
+    }
+}
+
+fn set_clipboard_verified(payload: &str) -> Result<Option<String>> {
+    let mut clipboard = arboard::Clipboard::new().context("opening clipboard")?;
+    let previous = clipboard.get_text().ok();
+    for attempt in 0..3 {
+        if clipboard.set_text(payload.to_string()).is_ok() {
+            thread::sleep(Duration::from_millis(20));
+            if matches!(clipboard.get_text(), Ok(cur) if cur == payload) {
+                drop(clipboard);
+                return Ok(previous);
+            }
+        }
+        if attempt < 2 {
+            thread::sleep(Duration::from_millis(25));
+        }
+    }
+    drop(clipboard);
+    Err(anyhow::anyhow!("failed to verify clipboard payload before paste"))
+}
+
 /// Fast single-frame replacement for large live-typed blocks (e.g. post-processing
 /// rewrite of 100–1000+ chars). Selects the trailing `prev_chars` characters with
-/// batched `Shift+Left` and swaps them in one atomic `Ctrl+V` clipboard paste —
-/// avoiding slow character-by-character backspace + Unicode typing.
+/// extended `Shift+Left`, verifies the clipboard payload, waits for hotkey
+/// modifiers to settle, and pastes atomically via `Ctrl+V`.
 pub fn replace_block_fast(prev_chars: usize, new_text: &str) -> Result<()> {
+    if new_text.is_empty() {
+        return Ok(());
+    }
     if prev_chars == 0 {
         return inject_text(new_text);
     }
-    let mut clipboard = arboard::Clipboard::new().context("opening clipboard")?;
-    let previous = clipboard.get_text().ok();
-    let payload = new_text.to_string();
-    clipboard
-        .set_text(payload.clone())
-        .context("writing replacement to clipboard")?;
 
-    // Release any held modifiers from the hotkey, then select `prev_chars` backwards.
-    let mut events = Vec::with_capacity(prev_chars * 2 + 6);
-    events.push(key_input(VK_LWIN, true));
-    events.push(key_input(VK_RWIN, true));
-    events.push(key_input(VK_MENU, true));
-    events.push(key_input(VK_CONTROL, true));
-    events.push(key_input(VK_SHIFT, false));
+    // 1. Wait briefly for physical Alt+X (or other stop chord) to release.
+    wait_for_modifiers_up(250);
+
+    // 2. Write & verify clipboard BEFORE touching the existing selection so we
+    //    never wipe streamed text with an empty or stale clipboard.
+    let previous = set_clipboard_verified(new_text)?;
+    let payload = new_text.to_string();
+
+    // 3. Release any synthetic/leftover modifiers, select `prev_chars` backwards
+    //    with EXTENDED `VK_LEFT`, then cleanly release both Shift keys.
+    let mut events = Vec::with_capacity(prev_chars * 2 + 16);
+    push_all_modifier_ups(&mut events);
+    events.push(key_input(VK_LSHIFT, false));
     for _ in 0..prev_chars {
-        events.push(key_input(VK_LEFT, false));
-        events.push(key_input(VK_LEFT, true));
+        events.push(ext_key_input(VK_LEFT, false));
+        events.push(ext_key_input(VK_LEFT, true));
     }
+    events.push(key_input(VK_LSHIFT, true));
     events.push(key_input(VK_SHIFT, true));
     send_inputs_batched(&events)?;
 
-    // Let selection & clipboard settle cleanly, then overwrite in a single Ctrl+V.
-    thread::sleep(Duration::from_millis(45));
+    // 4. Scale settle wait gently with selection length so Chromium/Electron
+    //    finishes applying all queued Shift+Left events before Ctrl+V arrives.
+    let settle_ms = (85 + (prev_chars as u64 / 8)).min(220);
+    thread::sleep(Duration::from_millis(settle_ms));
+
+    // Re-confirm clipboard still holds our payload right before pasting.
+    let still_ok = arboard::Clipboard::new()
+        .and_then(|mut cb| cb.get_text())
+        .map(|cur| cur == payload)
+        .unwrap_or(false);
+    if !still_ok {
+        let _ = set_clipboard_verified(&payload)?;
+    }
+
     send_ctrl_v().context("pasting replacement block")?;
 
-    drop(clipboard);
+    tracing::info!(
+        "replace_block_fast: replaced {prev_chars} chars with {} chars (settle={settle_ms}ms)",
+        payload.chars().count()
+    );
+
     if let Some(prev) = previous {
         thread::spawn(move || {
-            thread::sleep(Duration::from_millis(200));
+            // Give Electron/rich-text apps plenty of time to finish reading Ctrl+V.
+            thread::sleep(Duration::from_millis(750));
             let Ok(mut cb) = arboard::Clipboard::new() else {
                 return;
             };
@@ -235,26 +301,44 @@ pub fn send_ctrl_c() -> Result<()> {
 
 fn send_ctrl_combo(vk: VIRTUAL_KEY) -> Result<()> {
     // Force-release any modifier keys the user is still holding from the
-    // hotkey that triggered us (e.g. Win+Alt+1). Without this, the OS sees
-    // Win+Alt+Ctrl+C and the foreground app doesn't interpret that as copy.
-    let mut inputs = [
-        key_input(VK_LWIN, true),
-        key_input(VK_RWIN, true),
-        key_input(VK_MENU, true),
-        key_input(VK_SHIFT, true),
-        key_input(VK_CONTROL, false),
-        key_input(vk, false),
-        key_input(vk, true),
-        key_input(VK_CONTROL, true),
-    ];
-    let sent = unsafe { SendInput(&mut inputs, std::mem::size_of::<INPUT>() as i32) };
-    if sent as usize != inputs.len() {
-        return Err(anyhow::anyhow!(
-            "SendInput delivered {sent}/{} events",
-            inputs.len()
-        ));
-    }
+    // hotkey that triggered us (e.g. Win+Alt+1 / Alt+X), then send a crisp
+    // Ctrl+<key> chord with tiny pauses so Chromium/Electron never drops it.
+    let mut release = Vec::with_capacity(12);
+    push_all_modifier_ups(&mut release);
+    send_inputs_batched(&release)?;
+    thread::sleep(Duration::from_millis(8));
+
+    let down_ctrl = [key_input(VK_LCONTROL, false)];
+    send_inputs_batched(&down_ctrl)?;
+    thread::sleep(Duration::from_millis(8));
+
+    let press_key = [key_input(vk, false), key_input(vk, true)];
+    send_inputs_batched(&press_key)?;
+    thread::sleep(Duration::from_millis(8));
+
+    let up_ctrl = [key_input(VK_LCONTROL, true), key_input(VK_CONTROL, true)];
+    send_inputs_batched(&up_ctrl)?;
     Ok(())
+}
+
+fn ext_key_input(vk: VIRTUAL_KEY, key_up: bool) -> INPUT {
+    let flags: KEYBD_EVENT_FLAGS = if key_up {
+        KEYEVENTF_EXTENDEDKEY | KEYEVENTF_KEYUP
+    } else {
+        KEYEVENTF_EXTENDEDKEY
+    };
+    INPUT {
+        r#type: INPUT_KEYBOARD,
+        Anonymous: INPUT_0 {
+            ki: KEYBDINPUT {
+                wVk: vk,
+                wScan: 0,
+                dwFlags: flags,
+                time: 0,
+                dwExtraInfo: 0,
+            },
+        },
+    }
 }
 
 fn key_input(vk: VIRTUAL_KEY, key_up: bool) -> INPUT {

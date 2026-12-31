@@ -298,6 +298,13 @@ class SwaralipiAccessibilityService : AccessibilityService() {
             instance?.onSnoozed()
         }
 
+        /// React Settings / Quick Menu → a11y service hook: re-evaluate immediately
+        /// when the user flips floating_bubble_enabled ON or OFF.
+        fun refreshBubbleState() {
+            val svc = instance ?: return
+            svc.handler.post { svc.reevaluateBubble() }
+        }
+
         // Just long enough to absorb a one-frame IME teardown/rebuild
         // flicker during a keyboard animation, but short enough that
         // closing the keyboard hides the bubble near-instantly. 500 ms

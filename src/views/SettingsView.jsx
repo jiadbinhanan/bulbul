@@ -851,23 +851,15 @@ function PaneAccount({
   );
 }
 
-const STT_PROVIDERS = [
-  { value: "cloud", label: "Cloud", hint: "Default. Gemini 3.5 Transcribe (Bengali/Banglish) & Groq Whisper." },
-  { value: "tinyasr", label: "Offline (TinyASR)", hint: "100% on-device, zero internet, zero API keys required." },
-  { value: "tinyasr_hybrid", label: "Smart Hybrid", hint: "Local TinyASR raw text -> fast Cloud LLM Banglish & punctuation cleanup." },
-];
-
-const HYBRID_CLEANERS = [
-  { code: "auto", label: "Auto (Best available key: Cerebras → Groq → Gemini)" },
-  { code: "groq", label: "Groq (qwen/qwen3.8-27b / gpt-oss fallback chain)" },
-  { code: "cerebras", label: "Cerebras (ultra-fast trial/paid API)" },
-  { code: "gemini", label: "Google Gemini (gemini-3.5-flash-lite · Free tier)" },
-];
-
 const IDLE_UNLOAD_OPTIONS = [
   { code: "0", label: "Keep warm in RAM" },
   { code: "300", label: "Unload after 5 min idle" },
   { code: "900", label: "Unload after 15 min idle" },
+];
+
+const UPCOMING_LOCAL_PACKS = [
+  { id: "en", name: "English (TinyASR INT4)", note: "Planned offline pack for English dictation." },
+  { id: "hi", name: "Hindi (TinyASR INT4)", note: "Planned offline pack for Hindi dictation." },
 ];
 
 function formatBytesMB(bytes) {
@@ -886,9 +878,6 @@ function PaneLocalModels({ config, updateConfig }) {
   const [importFileId, setImportFileId] = useState("bn_asr");
   const [importPath, setImportPath] = useState("");
   const [pendingDeletePack, setPendingDeletePack] = useState(null);
-
-  const activeProvider = config.stt_provider || "cloud";
-  const providerMeta = STT_PROVIDERS.find((p) => p.value === activeProvider) || STT_PROVIDERS[0];
 
   async function refreshStatus() {
     try {
@@ -996,24 +985,15 @@ function PaneLocalModels({ config, updateConfig }) {
 
   return (
     <>
-      <Row title="Speech engine" hint={providerMeta.hint} stack>
-        <div className="segmented">
-          {STT_PROVIDERS.map((p) => (
-            <button
-              key={p.value}
-              type="button"
-              className={`segmented-btn ${activeProvider === p.value ? "selected" : ""}`}
-              onClick={() => updateConfig({ ...config, stt_provider: p.value })}
-            >
-              {p.label}
-            </button>
-          ))}
-        </div>
-      </Row>
+      <p className="muted small settings-note" style={{ marginTop: 0, marginBottom: 14 }}>
+        Manage downloaded on-device speech models and CPU/RAM tuning here. To choose between{" "}
+        <strong>Offline TinyASR</strong>, <strong>Smart Hybrid</strong>, or <strong>Cloud API</strong>{" "}
+        per workflow, configure your <strong>Context Modes</strong>.
+      </p>
 
       <Row
-        title="On-device Bengali model"
-        hint="TinyASR INT4 (bn.tzf + silero_vad.onnx). Stored locally outside WebDAV sync."
+        title="Downloaded & available models"
+        hint="TinyASR INT4 packs run 100% on-device with zero internet calls. Stored locally outside WebDAV sync."
         stack
       >
         <div className="local-model-card">
@@ -1129,82 +1109,70 @@ function PaneLocalModels({ config, updateConfig }) {
         </div>
         {actionMsg && <p className="ok small">{actionMsg}</p>}
         {actionErr && <p className="err small">{actionErr}</p>}
-        <p className="muted small" style={{ marginTop: 6 }}>
-          Pure offline mode works with zero internet or API keys. For mixed Banglish technical terms
-          (e.g., <code>React component</code>, <code>API endpoint</code>, <code>git commit</code>),
-          switch to <strong>Smart Hybrid</strong> mode.
-        </p>
+
+        <div className="local-model-card" style={{ marginTop: 10, opacity: 0.72 }}>
+          {UPCOMING_LOCAL_PACKS.map((p) => (
+            <div key={p.id} className="local-model-head" style={{ padding: "4px 0" }}>
+              <div>
+                <div className="local-model-title" style={{ fontSize: 13 }}>{p.name}</div>
+                <div className="muted small">{p.note}</div>
+              </div>
+              <span className="local-badge missing">Coming soon</span>
+            </div>
+          ))}
+        </div>
       </Row>
 
-      {activeProvider === "tinyasr_hybrid" && (
-        <Row
-          title="Smart Hybrid cleanup provider"
-          hint="Cleans raw local Bengali text (Banglish casing, punctuation, fillers) with automatic fallback to raw local text if offline."
-        >
-          <Combobox
-            value={config.smart_hybrid_cleaner_provider || "auto"}
-            options={HYBRID_CLEANERS}
-            onChange={(v) => updateConfig({ ...config, smart_hybrid_cleaner_provider: v })}
-            width={240}
-            ariaLabel="Smart Hybrid cleanup provider"
-          />
-        </Row>
+      <Row
+        title="Decoding accuracy (beam)"
+        hint="Beam 4 gives better accuracy; Beam 1 (greedy) is faster on older CPUs."
+      >
+        <div className="segmented" style={{ width: 220 }}>
+          <button
+            type="button"
+            className={`segmented-btn ${(config.tinyasr_beam ?? 4) >= 4 ? "selected" : ""}`}
+            onClick={() => updateConfig({ ...config, tinyasr_beam: 4 })}
+          >
+            Accurate (4)
+          </button>
+          <button
+            type="button"
+            className={`segmented-btn ${(config.tinyasr_beam ?? 4) < 4 ? "selected" : ""}`}
+            onClick={() => updateConfig({ ...config, tinyasr_beam: 1 })}
+          >
+            Fast (1)
+          </button>
+        </div>
+      </Row>
+
+      <ToggleRow
+        title="Low CPU mode"
+        hint="Forces greedy decoding to minimize CPU and battery usage."
+        checked={config.tinyasr_low_cpu === true}
+        onChange={(v) => updateConfig({ ...config, tinyasr_low_cpu: v })}
+      />
+
+      {IS_ANDROID && (
+        <ToggleRow
+          title="Live typing inside text fields"
+          hint="Streams TinyASR Bengali text live via Android composing text while you speak. Turn off to insert only after you stop."
+          checked={config.android_live_typing !== false}
+          onChange={(v) => updateConfig({ ...config, android_live_typing: v })}
+        />
       )}
 
-      {activeProvider !== "cloud" && (
-        <>
-          <Row
-            title="Decoding accuracy (beam)"
-            hint="Beam 4 gives better accuracy; Beam 1 (greedy) is faster on older CPUs."
-          >
-            <div className="segmented" style={{ width: 220 }}>
-              <button
-                type="button"
-                className={`segmented-btn ${(config.tinyasr_beam ?? 4) >= 4 ? "selected" : ""}`}
-                onClick={() => updateConfig({ ...config, tinyasr_beam: 4 })}
-              >
-                Accurate (4)
-              </button>
-              <button
-                type="button"
-                className={`segmented-btn ${(config.tinyasr_beam ?? 4) < 4 ? "selected" : ""}`}
-                onClick={() => updateConfig({ ...config, tinyasr_beam: 1 })}
-              >
-                Fast (1)
-              </button>
-            </div>
-          </Row>
-
-          <ToggleRow
-            title="Low CPU mode"
-            hint="Forces greedy decoding to minimize CPU and battery usage."
-            checked={config.tinyasr_low_cpu === true}
-            onChange={(v) => updateConfig({ ...config, tinyasr_low_cpu: v })}
-          />
-
-          {IS_ANDROID && (
-            <ToggleRow
-              title="Live typing inside text fields"
-              hint="Streams TinyASR Bengali text live via Android composing text while you speak. Turn off to insert only after you stop."
-              checked={config.android_live_typing !== false}
-              onChange={(v) => updateConfig({ ...config, android_live_typing: v })}
-            />
-          )}
-
-          <Row
-            title="Idle RAM unload"
-            hint="Automatically release TinyASR weights (~100 MB) from RAM after inactivity."
-          >
-            <Combobox
-              value={String(config.tinyasr_idle_unload_secs ?? 0)}
-              options={IDLE_UNLOAD_OPTIONS}
-              onChange={(v) => updateConfig({ ...config, tinyasr_idle_unload_secs: Number(v) })}
-              width={210}
-              ariaLabel="Idle RAM unload"
-            />
-          </Row>
-        </>
-      )}
+      <Row
+        title="Idle RAM unload"
+        hint="Automatically release TinyASR weights (~100 MB) from RAM after inactivity."
+      >
+        <Combobox
+          value={String(config.tinyasr_idle_unload_secs ?? 0)}
+          options={IDLE_UNLOAD_OPTIONS}
+          onChange={(v) => updateConfig({ ...config, tinyasr_idle_unload_secs: Number(v) })}
+          width={210}
+          ariaLabel="Idle RAM unload"
+        />
+      </Row>
       <ConfirmDialog
         open={pendingDeletePack !== null}
         title="Delete local model pack?"
@@ -1736,30 +1704,166 @@ function PaneOverlay({ config, updateConfig }) {
   const size = config.overlay_size ?? 52;
   const snoozeMins = config.overlay_snooze_minutes ?? 60;
 
-  // Snooze deadline lives in overlay.json (native writes it on drag-snooze),
-  // read here so we can show status + offer an immediate resume.
   const [snoozedUntil, setSnoozedUntil] = useState(0);
+  const [perms, setPerms] = useState({ microphone: false, overlay: false, accessibility: false });
+  const [permBusy, setPermBusy] = useState(false);
+
+  async function refreshPerms() {
+    try {
+      const p = await invoke("get_android_permissions_status");
+      if (p) {
+        setPerms({
+          microphone: !!p.microphone,
+          overlay: !!p.overlay,
+          accessibility: !!p.accessibility,
+        });
+      }
+    } catch {
+      // Ignore on non-Android platforms
+    }
+  }
+
   useEffect(() => {
     invoke("get_overlay_snoozed_until").then(setSnoozedUntil).catch(() => {});
+    refreshPerms();
+    const onResume = () => {
+      if (document.visibilityState === "visible") {
+        refreshPerms();
+        invoke("get_overlay_snoozed_until").then(setSnoozedUntil).catch(() => {});
+      }
+    };
+    window.addEventListener("focus", onResume);
+    document.addEventListener("visibilitychange", onResume);
+    return () => {
+      window.removeEventListener("focus", onResume);
+      document.removeEventListener("visibilitychange", onResume);
+    };
   }, []);
+
   const isSnoozed = snoozedUntil > Math.floor(Date.now() / 1000);
+  const allGranted = perms.microphone && perms.overlay && perms.accessibility;
 
   async function resumeOverlay() {
     try {
       await invoke("resume_overlay");
       setSnoozedUntil(0);
+      await invoke("refresh_floating_bubble").catch(() => {});
     } catch (e) {
       console.error("resume_overlay failed", e);
     }
   }
 
+  async function handleToggleBubble(enabled) {
+    await updateConfig({ ...config, floating_bubble_enabled: enabled });
+    await invoke("refresh_floating_bubble").catch(() => {});
+  }
+
+  async function triggerPermission(cmd) {
+    setPermBusy(true);
+    try {
+      await invoke(cmd);
+    } catch (e) {
+      console.error(cmd, e);
+    } finally {
+      setTimeout(() => {
+        refreshPerms();
+        setPermBusy(false);
+      }, 600);
+    }
+  }
+
   return (
     <>
+      <Row
+        title="Required permissions for Floating Bubble"
+        hint="Android requires Accessibility, Display over other apps, and Microphone so the bubble can appear and type into any app."
+        stack
+      >
+        <div className="local-model-card" style={{ display: "flex", flexDirection: "column", gap: 10 }}>
+          <div className="local-model-head">
+            <div>
+              <div className="local-model-title" style={{ fontSize: 13.5 }}>Accessibility Service</div>
+              <div className="muted small">Detects text inputs and inserts dictated text into any app.</div>
+            </div>
+            <div style={{ display: "flex", gap: 8, alignItems: "center" }}>
+              <span className={`local-badge ${perms.accessibility ? "ready" : "missing"}`}>
+                {perms.accessibility ? "Enabled ✓" : "Off"}
+              </span>
+              {!perms.accessibility && (
+                <button
+                  type="button"
+                  className="primary"
+                  disabled={permBusy}
+                  onClick={() => triggerPermission("open_accessibility_settings")}
+                >
+                  Open Settings
+                </button>
+              )}
+            </div>
+          </div>
+
+          <div className="local-model-head">
+            <div>
+              <div className="local-model-title" style={{ fontSize: 13.5 }}>Display over other apps</div>
+              <div className="muted small">Allows the floating Swaralipi bubble to sit above other apps.</div>
+            </div>
+            <div style={{ display: "flex", gap: 8, alignItems: "center" }}>
+              <span className={`local-badge ${perms.overlay ? "ready" : "missing"}`}>
+                {perms.overlay ? "Allowed ✓" : "Off"}
+              </span>
+              {!perms.overlay && (
+                <button
+                  type="button"
+                  className="primary"
+                  disabled={permBusy}
+                  onClick={() => triggerPermission("open_overlay_settings")}
+                >
+                  Allow
+                </button>
+              )}
+            </div>
+          </div>
+
+          <div className="local-model-head">
+            <div>
+              <div className="local-model-title" style={{ fontSize: 13.5 }}>Microphone</div>
+              <div className="muted small">Captures your voice only when you tap the bubble.</div>
+            </div>
+            <div style={{ display: "flex", gap: 8, alignItems: "center" }}>
+              <span className={`local-badge ${perms.microphone ? "ready" : "missing"}`}>
+                {perms.microphone ? "Allowed ✓" : "Off"}
+              </span>
+              {!perms.microphone && (
+                <button
+                  type="button"
+                  className="primary"
+                  disabled={permBusy}
+                  onClick={() => triggerPermission("request_microphone_permission")}
+                >
+                  Grant
+                </button>
+              )}
+            </div>
+          </div>
+        </div>
+
+        {allGranted && !config.floating_bubble_enabled && (
+          <div className="settings-note" style={{ marginTop: 10, display: "flex", justifyContent: "space-between", alignItems: "center", gap: 10 }}>
+            <span className="small">
+              All permissions are enabled, but the Floating Bubble toggle is currently <strong>OFF</strong>.
+            </span>
+            <button type="button" className="primary" onClick={() => handleToggleBubble(true)}>
+              Turn On Bubble
+            </button>
+          </div>
+        )}
+      </Row>
+
       <ToggleRow
         title="Floating bubble overlay"
-        hint="The voice-first System Keyboard is Swaralipi's primary interface on Android. Enable this if you also want an on-screen floating bubble."
+        hint="Single tap = start/stop dictation straight into the focused input. Long-press = quick menu (Mode, Language, Engine, Snooze, Settings)."
         checked={config.floating_bubble_enabled ?? false}
-        onChange={(v) => updateConfig({ ...config, floating_bubble_enabled: v })}
+        onChange={handleToggleBubble}
       />
       <Row
         title="Bubble opacity"
@@ -1846,9 +1950,29 @@ function PaneOverlay({ config, updateConfig }) {
 
 function PanePersonalization({ config, updateConfig }) {
   const fileInputRef = useRef(null);
+  const syncTimerRef = useRef(null);
   const [avatarBusy, setAvatarBusy] = useState(false);
   const [avatarErr, setAvatarErr] = useState("");
+  const [syncBadge, setSyncBadge] = useState("");
   const initials = getAvatarInitials(config.display_name || config.webdav_username || "");
+
+  function scheduleProfileBackup() {
+    if (!config.webdav_enabled) return;
+    if (syncTimerRef.current) clearTimeout(syncTimerRef.current);
+    setSyncBadge("Syncing profile…");
+    syncTimerRef.current = setTimeout(async () => {
+      try {
+        await invoke("backup_webdav_credentials");
+        setSyncBadge("Synced to cloud ✓");
+      } catch (err) {
+        setSyncBadge(`Cloud backup pending (${err})`);
+      }
+    }, 1200);
+  }
+
+  useEffect(() => () => {
+    if (syncTimerRef.current) clearTimeout(syncTimerRef.current);
+  }, []);
 
   async function handleAvatarPick(e) {
     const file = e.target.files?.[0];
@@ -1859,6 +1983,7 @@ function PanePersonalization({ config, updateConfig }) {
     try {
       const dataUrl = await resizeImageToAvatarDataUrl(file);
       await updateConfig({ ...config, avatar_data_url: dataUrl });
+      scheduleProfileBackup();
     } catch (err) {
       setAvatarErr(err instanceof Error ? err.message : String(err));
     } finally {
@@ -1897,7 +2022,10 @@ function PanePersonalization({ config, updateConfig }) {
           {config.avatar_data_url && (
             <button
               type="button"
-              onClick={() => updateConfig({ ...config, avatar_data_url: "" })}
+              onClick={async () => {
+                await updateConfig({ ...config, avatar_data_url: "" });
+                scheduleProfileBackup();
+              }}
             >
               Remove
             </button>
@@ -1905,6 +2033,7 @@ function PanePersonalization({ config, updateConfig }) {
         </div>
       </Row>
       {avatarErr && <p className="err small" role="alert">{avatarErr}</p>}
+      {syncBadge && <p className="muted small" style={{ marginTop: -4 }}>{syncBadge}</p>}
 
       <Row
         title="Your name"
@@ -1919,7 +2048,10 @@ function PanePersonalization({ config, updateConfig }) {
           spellCheck={false}
           autoComplete="off"
           onChange={(e) => updateConfig({ ...config, display_name: e.target.value })}
-          onBlur={(e) => updateConfig({ ...config, display_name: e.target.value.trim() })}
+          onBlur={async (e) => {
+            await updateConfig({ ...config, display_name: e.target.value.trim() });
+            scheduleProfileBackup();
+          }}
         />
       </Row>
       <ToggleRow

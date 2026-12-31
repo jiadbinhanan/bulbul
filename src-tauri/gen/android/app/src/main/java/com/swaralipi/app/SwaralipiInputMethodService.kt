@@ -19,15 +19,23 @@ import android.widget.Toast
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.core.FastOutSlowInEasing
+import androidx.compose.animation.core.LinearEasing
 import androidx.compose.animation.core.RepeatMode
+import androidx.compose.animation.core.Spring
+import androidx.compose.animation.core.animateDpAsState
 import androidx.compose.animation.core.animateFloat
+import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.infiniteRepeatable
 import androidx.compose.animation.core.rememberInfiniteTransition
+import androidx.compose.animation.core.spring
 import androidx.compose.animation.core.tween
+import androidx.compose.foundation.Canvas
+import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.detectHorizontalDragGestures
+import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.foundation.layout.Arrangement
@@ -81,14 +89,22 @@ import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.scale
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.Path
+import androidx.compose.ui.graphics.StrokeCap
+import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.ComposeView
+import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -487,6 +503,7 @@ class SwaralipiInputMethodService : InputMethodService(),
                         },
                         onSpace = { handleSpace() },
                         onBackspace = { handleBackspace() },
+                        onDeleteWord = { handleDeleteWord() },
                         onAction = { handleAction() },
                         onCursorMoveLeft = { handleCursorMoveLeft() },
                         onCursorMoveRight = { handleCursorMoveRight() },
@@ -1116,6 +1133,7 @@ fun SwaralipiKeyboardScreen(
     onMacroAction: (String) -> Unit,
     onSpace: () -> Unit,
     onBackspace: () -> Unit,
+    onDeleteWord: () -> Unit,
     onAction: () -> Unit,
     onCursorMoveLeft: () -> Unit,
     onCursorMoveRight: () -> Unit,
@@ -1144,222 +1162,56 @@ fun SwaralipiKeyboardScreen(
                     )
                 }
             } else if (deckMode == DeckMode.VOICE) {
-                // ── Header: Swaralipi · Voice keyboard ──
+                // ── 1. Compact Control Ribbon (single row, zero redundant brand header or preview box) ──
                 Row(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .padding(horizontal = 12.dp, vertical = 8.dp),
-                    horizontalArrangement = Arrangement.SpaceBetween,
-                    verticalAlignment = Alignment.CenterVertically
+                        .padding(start = 8.dp, end = 8.dp, top = 6.dp, bottom = 2.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(6.dp)
                 ) {
-                    Row(
-                        horizontalArrangement = Arrangement.spacedBy(9.dp),
-                        verticalAlignment = Alignment.CenterVertically
-                    ) {
-                        // Terracotta rounded wave mark
-                        Box(
-                            modifier = Modifier
-                                .size(30.dp)
-                                .clip(RoundedCornerShape(9.dp))
-                                .background(p.accent),
-                            contentAlignment = Alignment.Center
-                        ) {
-                            Row(
-                                horizontalArrangement = Arrangement.spacedBy(2.dp),
-                                verticalAlignment = Alignment.CenterVertically
-                            ) {
-                                listOf(7, 13, 10, 15, 8).forEach { h ->
-                                    Box(
-                                        modifier = Modifier
-                                            .width(2.2.dp)
-                                            .height(h.dp)
-                                            .clip(RoundedCornerShape(2.dp))
-                                            .background(Color.White)
-                                    )
-                                }
-                            }
-                        }
-                        Column {
-                            Text("Swaralipi", color = p.ink, fontSize = 14.sp, fontWeight = FontWeight.Bold)
-                            Text("Voice keyboard", color = p.muted, fontSize = 9.sp)
-                        }
-                    }
-
-                    Row(
-                        horizontalArrangement = Arrangement.spacedBy(6.dp),
-                        verticalAlignment = Alignment.CenterVertically
-                    ) {
-                        SwaralipiHeaderIconButton(p, label = if (darkTheme) "☀" else "☾", onClick = onToggleTheme)
-                        SwaralipiHeaderIconButton(p, label = "🕒", onClick = onToggleHistoryDrawer)
-                        SwaralipiHeaderIconButton(p, label = "⌨", onClick = onToggleDeckMode)
-                    }
-                }
-
-                // ── VOICE INPUT Live Preview Card ──
-                val previewContent = when {
-                    livePreviewText.isNotBlank() -> livePreviewText
-                    selectedText.isNotBlank() -> "Selected: ${selectedText.take(64)}"
-                    statusMessage != null && state == VoiceKeyboardState.IDLE -> statusMessage
-                    state == VoiceKeyboardState.RECORDING -> "শুনছি… আপনার কথা এখানে লেখা হবে"
-                    state == VoiceKeyboardState.PROCESSING -> "প্রসেস হচ্ছে…"
-                    else -> "আপনার কথা এখানে লেখা হবে"
-                }
-                val cursorTransition = rememberInfiniteTransition(label = "cursorBlink")
-                val cursorAlpha by cursorTransition.animateFloat(
-                    initialValue = 1f,
-                    targetValue = 0f,
-                    animationSpec = infiniteRepeatable(
-                        animation = tween(550, easing = FastOutSlowInEasing),
-                        repeatMode = RepeatMode.Reverse
-                    ),
-                    label = "cursorAlpha"
-                )
-                Box(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .padding(horizontal = 12.dp)
-                        .clip(RoundedCornerShape(14.dp))
-                        .background(p.previewBg)
-                        .border(1.dp, p.border, RoundedCornerShape(14.dp))
-                        .padding(horizontal = 13.dp, vertical = 10.dp)
-                ) {
-                    Column {
-                        Text(
-                            text = if (selectedText.isNotBlank()) "VOICE EDIT SELECTION" else "VOICE INPUT",
-                            color = p.accent,
-                            fontSize = 8.sp,
-                            fontWeight = FontWeight.ExtraBold,
-                            letterSpacing = 1.2.sp
+                    Box(modifier = Modifier.weight(1f)) {
+                        LiveControlRibbon(
+                            deckMode = deckMode,
+                            onToggleDeckMode = onToggleDeckMode,
+                            contextModeId = contextModeId,
+                            language = language,
+                            sttProvider = sttProvider,
+                            phase1Mode = phase1Mode,
+                            vocabEnabled = vocabEnabled,
+                            activeVocabProfileId = activeVocabProfileId,
+                            phase2Override = phase2Override,
+                            vocabProfiles = vocabProfiles,
+                            contextModes = contextModes,
+                            onContextModeSelected = onContextModeSelected,
+                            onLanguageSelected = onLanguageSelected,
+                            onSttProviderSelected = onSttProviderSelected,
+                            onPhase1ModeToggle = onPhase1ModeToggle,
+                            onVocabToggle = onVocabToggle,
+                            onVocabProfileSelected = onVocabProfileSelected,
+                            onPhase2OverrideSelected = onPhase2OverrideSelected,
+                            onToggleHistoryDrawer = onToggleHistoryDrawer
                         )
-                        Spacer(modifier = Modifier.height(4.dp))
-                        Row(verticalAlignment = Alignment.CenterVertically) {
-                            Text(
-                                text = previewContent,
-                                color = if (livePreviewText.isNotBlank()) p.ink else p.muted,
-                                fontSize = 14.sp,
-                                maxLines = 2,
-                                overflow = TextOverflow.Ellipsis,
-                                modifier = Modifier.weight(1f, fill = false)
-                            )
-                            Spacer(modifier = Modifier.width(3.dp))
-                            Box(
-                                modifier = Modifier
-                                    .width(1.5.dp)
-                                    .height(15.dp)
-                                    .background(p.accent.copy(alpha = if (state == VoiceKeyboardState.RECORDING) cursorAlpha else 0.7f))
-                            )
-                        }
                     }
-                }
-
-                // ── Persistent Control Ribbon (Mode, Language, Engine, P2, Vocab) ──
-                Box(modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp)) {
-                    LiveControlRibbon(
-                        deckMode = deckMode,
-                        onToggleDeckMode = onToggleDeckMode,
-                        contextModeId = contextModeId,
-                        language = language,
-                        sttProvider = sttProvider,
-                        phase1Mode = phase1Mode,
-                        vocabEnabled = vocabEnabled,
-                        activeVocabProfileId = activeVocabProfileId,
-                        phase2Override = phase2Override,
-                        vocabProfiles = vocabProfiles,
-                        contextModes = contextModes,
-                        onContextModeSelected = onContextModeSelected,
-                        onLanguageSelected = onLanguageSelected,
-                        onSttProviderSelected = onSttProviderSelected,
-                        onPhase1ModeToggle = onPhase1ModeToggle,
-                        onVocabToggle = onVocabToggle,
-                        onVocabProfileSelected = onVocabProfileSelected,
-                        onPhase2OverrideSelected = onPhase2OverrideSelected,
-                        onToggleHistoryDrawer = onToggleHistoryDrawer
+                    // Theme toggle (single dedicated button)
+                    SwaralipiHeaderIconButton(
+                        p,
+                        label = if (darkTheme) "☀" else "☾",
+                        onClick = onToggleTheme
                     )
                 }
 
-                // ── SMART | VERBATIM Switch + Timer / Status ──
-                Row(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .padding(horizontal = 12.dp, vertical = 2.dp),
-                    horizontalArrangement = Arrangement.SpaceBetween,
-                    verticalAlignment = Alignment.CenterVertically
-                ) {
-                    Row(
-                        modifier = Modifier
-                            .clip(RoundedCornerShape(8.dp))
-                            .background(p.navBg)
-                            .padding(3.dp),
-                        horizontalArrangement = Arrangement.spacedBy(3.dp)
-                    ) {
-                        val smartSelected = phase1Mode == "smart"
-                        Box(
-                            modifier = Modifier
-                                .clip(RoundedCornerShape(6.dp))
-                                .background(if (smartSelected) p.activeBg else Color.Transparent)
-                                .clickable { if (!smartSelected) onPhase1ModeToggle() }
-                                .padding(horizontal = 10.dp, vertical = 5.dp)
-                        ) {
-                            Text(
-                                "SMART",
-                                fontSize = 9.sp,
-                                fontWeight = FontWeight.ExtraBold,
-                                color = if (smartSelected) p.activeInk else p.muted
-                            )
-                        }
-                        Box(
-                            modifier = Modifier
-                                .clip(RoundedCornerShape(6.dp))
-                                .background(if (!smartSelected) p.activeBg else Color.Transparent)
-                                .clickable { if (smartSelected) onPhase1ModeToggle() }
-                                .padding(horizontal = 10.dp, vertical = 5.dp)
-                        ) {
-                            Text(
-                                "VERBATIM",
-                                fontSize = 9.sp,
-                                fontWeight = FontWeight.ExtraBold,
-                                color = if (!smartSelected) p.activeInk else p.muted
-                            )
-                        }
-                    }
-
-                    val mins = elapsedSecs / 60L
-                    val secs = elapsedSecs % 60L
-                    val rightLabel = when (state) {
-                        VoiceKeyboardState.PROCESSING -> "Processing"
-                        VoiceKeyboardState.RECORDING -> String.format("%02d:%02d", mins, secs)
-                        VoiceKeyboardState.IDLE -> "Ready"
-                    }
-                    Text(
-                        text = rightLabel,
-                        fontSize = 10.sp,
-                        fontWeight = FontWeight.SemiBold,
-                        color = if (state == VoiceKeyboardState.IDLE) p.muted else p.accent
-                    )
-                }
-
-                // ── Dynamic Selection Bar ──
+                // ── 2. Dynamic Selection / Post-Dictation Bars ──
                 if (selectedText.isNotBlank()) {
-                    Box(modifier = Modifier.padding(horizontal = 10.dp)) {
+                    Box(modifier = Modifier.padding(horizontal = 8.dp, vertical = 2.dp)) {
                         SelectionActionBar(
                             selectedText = selectedText,
                             onTransform = onTransformSelection
                         )
                     }
                 }
-
-                // ── Center Voice Hero Panel (13 animated wave bars + 66dp terracotta mic) ──
-                VoiceHeroButton(
-                    palette = p,
-                    state = state,
-                    statusMessage = statusMessage,
-                    audioAmplitude = audioAmplitude,
-                    onMicTap = onMicTap
-                )
-
-                // ── Post-Dictation Contextual Magic Bar ──
                 if (lastDictation != null) {
-                    Box(modifier = Modifier.padding(horizontal = 10.dp)) {
+                    Box(modifier = Modifier.padding(horizontal = 8.dp, vertical = 2.dp)) {
                         PostDictationMagicBar(
                             last = lastDictation,
                             contextModes = contextModes,
@@ -1370,81 +1222,226 @@ fun SwaralipiKeyboardScreen(
                     }
                 }
 
-                // ── Bottom Rounded Option Deck & Navigation Bar (from v0 design) ──
+                // ── 3. Center Hero Row: Left Tools · Morphing Voice Pill · Right Tools ──
+                val sideAlpha by animateFloatAsState(
+                    targetValue = if (state == VoiceKeyboardState.RECORDING) 0.55f else 1f,
+                    animationSpec = tween(220),
+                    label = "sideAlpha"
+                )
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 10.dp, vertical = 14.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.SpaceBetween
+                ) {
+                    // Left Flank (Type Deck + History — single occurrence, zero duplicates)
+                    Column(
+                        modifier = Modifier.alpha(sideAlpha),
+                        verticalArrangement = Arrangement.spacedBy(8.dp),
+                        horizontalAlignment = Alignment.CenterHorizontally
+                    ) {
+                        SwaralipiSideActionPill(
+                            p = p,
+                            onClick = onToggleDeckMode
+                        ) {
+                            Icon(
+                                imageVector = Icons.Default.Keyboard,
+                                contentDescription = "Switch to Typing Deck",
+                                tint = p.ink,
+                                modifier = Modifier.size(18.dp)
+                            )
+                        }
+                        SwaralipiSideActionPill(
+                            p = p,
+                            onClick = onToggleHistoryDrawer
+                        ) {
+                            Text(text = "🕒", fontSize = 15.sp, color = p.ink)
+                        }
+                    }
+
+                    // Center: Circular Mic (IDLE, no logo) -> Expands smoothly into Logo + Live Wave Pill (RECORDING)
+                    MorphingVoicePillButton(
+                        palette = p,
+                        state = state,
+                        audioAmplitude = audioAmplitude,
+                        elapsedSecs = elapsedSecs,
+                        onMicTap = onMicTap
+                    )
+
+                    // Right Flank (Hold-to-Delete Backspace + Enter/Send)
+                    Column(
+                        modifier = Modifier.alpha(sideAlpha),
+                        verticalArrangement = Arrangement.spacedBy(8.dp),
+                        horizontalAlignment = Alignment.CenterHorizontally
+                    ) {
+                        RepeatingBackspacePill(
+                            p = p,
+                            modifier = Modifier.size(46.dp),
+                            cornerRadius = 14.dp,
+                            onBackspace = onBackspace,
+                            onDeleteWord = onDeleteWord
+                        )
+                        SwaralipiSideActionPill(
+                            p = p,
+                            containerColor = p.accent,
+                            onClick = onAction
+                        ) {
+                            Icon(
+                                imageVector = Icons.AutoMirrored.Filled.Send,
+                                contentDescription = "Enter / Send",
+                                tint = Color.White,
+                                modifier = Modifier.size(18.dp)
+                            )
+                        }
+                    }
+                }
+
+                // Compact live status / engine caption beneath the hero row
+                val engineLabel = when (sttProvider) {
+                    "tinyasr" -> "Offline · bn"
+                    "tinyasr_hybrid" -> "Smart Hybrid"
+                    else -> "Cloud"
+                }
+                val captionText = when {
+                    statusMessage != null && state == VoiceKeyboardState.IDLE -> statusMessage
+                    state == VoiceKeyboardState.RECORDING -> "Tap pill to stop & insert"
+                    state == VoiceKeyboardState.PROCESSING -> "Refining transcript…"
+                    else -> "$engineLabel · ${if (phase1Mode == "smart") "Smart" else "Verbatim"}"
+                }
+                Text(
+                    text = captionText,
+                    color = if (state == VoiceKeyboardState.RECORDING || statusMessage != null) p.accent else p.muted,
+                    fontSize = 10.sp,
+                    fontWeight = FontWeight.Medium,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier.padding(bottom = 8.dp)
+                )
+
+                // ── 4. Single Compact Bottom Deck (Punctuation + Swipe Spacebar + Settings + IME) ──
+                // No manual dismiss bar here — Samsung One UI renders the system hide chevron natively below.
+                var spaceDragAccum by remember { mutableFloatStateOf(0f) }
                 Column(
                     modifier = Modifier
                         .fillMaxWidth()
                         .background(p.outerDeck)
-                        .padding(start = 8.dp, end = 8.dp, top = 7.dp, bottom = 0.dp),
-                    verticalArrangement = Arrangement.spacedBy(5.dp)
+                        .padding(horizontal = 8.dp, vertical = 8.dp),
+                    verticalArrangement = Arrangement.spacedBy(6.dp)
                 ) {
-                    BilingualPunctuationRow(onPunctuationTap = onPunctuationTap)
                     Row(
                         modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.spacedBy(5.dp)
+                        horizontalArrangement = Arrangement.spacedBy(5.dp),
+                        verticalAlignment = Alignment.CenterVertically
                     ) {
-                        SwaralipiOptionKey(p, modifier = Modifier.weight(1f), icon = "📋", label = "Copy", onClick = onCopyPreview)
-                        SwaralipiOptionKey(p, modifier = Modifier.weight(1f), icon = "↺", label = "Reset", onClick = onResetPreview)
-                        SwaralipiOptionKey(p, modifier = Modifier.weight(1f), icon = "⌫", label = "Erase", onClick = onBackspace)
-                        SwaralipiOptionKey(p, modifier = Modifier.weight(1f), icon = "⚙", label = "Settings", onClick = onOpenSettings)
-                        SwaralipiOptionKey(p, modifier = Modifier.weight(1f), icon = "🌐", label = "IME", onClick = onSwitchKeyboard)
+                        listOf("।", "?", "!", ",", ".").forEach { punct ->
+                            Box(
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .height(34.dp)
+                                    .clip(RoundedCornerShape(8.dp))
+                                    .background(p.key)
+                                    .clickable { onPunctuationTap(punct) },
+                                contentAlignment = Alignment.Center
+                            ) {
+                                Text(
+                                    text = punct,
+                                    color = p.ink,
+                                    fontSize = 14.sp,
+                                    fontWeight = FontWeight.SemiBold
+                                )
+                            }
+                        }
                     }
-                    KeyboardBottomBar(
-                        onSpace = onSpace,
-                        onBackspace = onBackspace,
-                        onAction = onAction,
-                        onCursorMoveLeft = onCursorMoveLeft,
-                        onCursorMoveRight = onCursorMoveRight,
-                        onSwitchKeyboard = onSwitchKeyboard,
-                        onOpenSettings = onOpenSettings,
-                        onSwitchToTyping = onToggleDeckMode
-                    )
-                    // Dismiss pill nav bar
-                    Box(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .height(34.dp)
-                            .background(p.navBg)
-                            .clickable { onDismissKeyboard() },
-                        contentAlignment = Alignment.Center
+
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                        verticalAlignment = Alignment.CenterVertically
                     ) {
+                        // Switch IME (single occurrence)
                         Box(
                             modifier = Modifier
-                                .width(64.dp)
-                                .height(4.dp)
-                                .clip(RoundedCornerShape(4.dp))
-                                .background(p.muted.copy(alpha = 0.55f))
-                        )
+                                .size(44.dp)
+                                .clip(RoundedCornerShape(10.dp))
+                                .background(p.key)
+                                .clickable { onSwitchKeyboard() },
+                            contentAlignment = Alignment.Center
+                        ) {
+                            Icon(
+                                imageVector = Icons.Default.Language,
+                                contentDescription = "Switch Keyboard",
+                                tint = p.ink,
+                                modifier = Modifier.size(19.dp)
+                            )
+                        }
+
+                        // Swipe-cursor Spacebar
+                        Box(
+                            modifier = Modifier
+                                .weight(1f)
+                                .height(44.dp)
+                                .clip(RoundedCornerShape(10.dp))
+                                .background(p.key)
+                                .pointerInput(Unit) {
+                                    detectHorizontalDragGestures(
+                                        onDragStart = { spaceDragAccum = 0f },
+                                        onHorizontalDrag = { _, dragAmount ->
+                                            spaceDragAccum += dragAmount
+                                            val thresholdPx = 28f
+                                            while (spaceDragAccum > thresholdPx) {
+                                                onCursorMoveRight()
+                                                spaceDragAccum -= thresholdPx
+                                            }
+                                            while (spaceDragAccum < -thresholdPx) {
+                                                onCursorMoveLeft()
+                                                spaceDragAccum += thresholdPx
+                                            }
+                                        }
+                                    )
+                                }
+                                .clickable { onSpace() },
+                            contentAlignment = Alignment.Center
+                        ) {
+                            Text(
+                                text = "Space  ⇄",
+                                color = p.muted,
+                                fontSize = 12.sp,
+                                fontWeight = FontWeight.Medium
+                            )
+                        }
+
+                        // App Settings (single occurrence)
+                        Box(
+                            modifier = Modifier
+                                .size(44.dp)
+                                .clip(RoundedCornerShape(10.dp))
+                                .background(p.key)
+                                .clickable { onOpenSettings() },
+                            contentAlignment = Alignment.Center
+                        ) {
+                            Icon(
+                                imageVector = Icons.Default.Settings,
+                                contentDescription = "Settings",
+                                tint = p.ink,
+                                modifier = Modifier.size(19.dp)
+                            )
+                        }
                     }
                 }
             } else {
-                // Deck B: Full Virtual Typing Deck (harmonized with Swaralipi palette)
-                Column(modifier = Modifier.padding(horizontal = 8.dp, vertical = 5.dp)) {
-                    LiveControlRibbon(
-                        deckMode = deckMode,
-                        onToggleDeckMode = onToggleDeckMode,
-                        contextModeId = contextModeId,
-                        language = language,
-                        sttProvider = sttProvider,
-                        phase1Mode = phase1Mode,
-                        vocabEnabled = vocabEnabled,
-                        activeVocabProfileId = activeVocabProfileId,
-                        phase2Override = phase2Override,
-                        vocabProfiles = vocabProfiles,
-                        contextModes = contextModes,
-                        onContextModeSelected = onContextModeSelected,
-                        onLanguageSelected = onLanguageSelected,
-                        onSttProviderSelected = onSttProviderSelected,
-                        onPhase1ModeToggle = onPhase1ModeToggle,
-                        onVocabToggle = onVocabToggle,
-                        onVocabProfileSelected = onVocabProfileSelected,
-                        onPhase2OverrideSelected = onPhase2OverrideSelected,
-                        onToggleHistoryDrawer = onToggleHistoryDrawer
-                    )
+                // Deck B: Full Virtual Typing Deck (aligned to exact same bottom inset as Voice Deck!)
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .background(p.outerDeck)
+                        .padding(horizontal = 6.dp, vertical = 6.dp)
+                ) {
                     TypingDeckView(
                         onCharTap = onCharTap,
                         onSpace = onSpace,
                         onBackspace = onBackspace,
+                        onDeleteWord = onDeleteWord,
                         onAction = onAction,
                         onCursorMoveLeft = onCursorMoveLeft,
                         onCursorMoveRight = onCursorMoveRight,
@@ -1456,6 +1453,327 @@ fun SwaralipiKeyboardScreen(
                             }
                         }
                     )
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun SwaralipiSideActionPill(
+    p: SwaralipiPalette,
+    containerColor: Color = p.panel,
+    onClick: () -> Unit,
+    content: @Composable () -> Unit
+) {
+    Box(
+        modifier = Modifier
+            .size(46.dp)
+            .clip(RoundedCornerShape(14.dp))
+            .background(containerColor)
+            .clickable { onClick() },
+        contentAlignment = Alignment.Center
+    ) {
+        content()
+    }
+}
+
+/// Reusable hold-to-delete Backspace button:
+/// - Tap = delete 1 char immediately
+/// - Hold >= 350ms = repeat every 52ms
+/// - Hold >= 1.4s = accelerate to whole-word deletion!
+@Composable
+private fun RepeatingBackspacePill(
+    p: SwaralipiPalette,
+    modifier: Modifier = Modifier,
+    cornerRadius: androidx.compose.ui.unit.Dp = 8.dp,
+    onBackspace: () -> Unit,
+    onDeleteWord: () -> Unit
+) {
+    val scope = rememberCoroutineScope()
+    val view = LocalView.current
+    var pressed by remember { mutableStateOf(false) }
+
+    Box(
+        modifier = modifier
+            .clip(RoundedCornerShape(cornerRadius))
+            .background(if (pressed) p.activeBg else p.panel)
+            .pointerInput(Unit) {
+                detectTapGestures(
+                    onPress = {
+                        pressed = true
+                        try { view.performHapticFeedback(HapticFeedbackConstants.KEYBOARD_TAP) } catch (_: Throwable) {}
+                        onBackspace()
+                        val repeatJob = scope.launch {
+                            delay(350L)
+                            var count = 0
+                            while (pressed) {
+                                count++
+                                if (count >= 18) {
+                                    onDeleteWord()
+                                    delay(95L)
+                                } else {
+                                    onBackspace()
+                                    delay(52L)
+                                }
+                            }
+                        }
+                        try {
+                            tryAwaitRelease()
+                        } finally {
+                            pressed = false
+                            repeatJob.cancel()
+                        }
+                    }
+                )
+            },
+        contentAlignment = Alignment.Center
+    ) {
+        Icon(
+            imageVector = Icons.AutoMirrored.Filled.Backspace,
+            contentDescription = "Backspace (hold to delete)",
+            tint = if (pressed) p.activeInk else p.ink,
+            modifier = Modifier.size(19.dp)
+        )
+    }
+}
+
+/// Exact user-specified morphing voice pill button:
+/// - IDLE: circular terracotta mic button (NO logo shown)
+/// - RECORDING: smoothly expands into a pill — Left ~1/3 reveals animated Swaralipi logo,
+///   Right ~2/3 runs a smooth audio-reactive Canvas sine wave (loud=tall, soft=gentle, silence=sleepy calm) + live timer!
+/// - PROCESSING: sleek pill with animated rotating terracotta arc + logo.
+@Composable
+private fun MorphingVoicePillButton(
+    palette: SwaralipiPalette,
+    state: VoiceKeyboardState,
+    audioAmplitude: Float,
+    elapsedSecs: Long,
+    onMicTap: () -> Unit
+) {
+    val targetWidth = when (state) {
+        VoiceKeyboardState.IDLE -> 66.dp
+        VoiceKeyboardState.RECORDING -> 196.dp
+        VoiceKeyboardState.PROCESSING -> 148.dp
+    }
+    val pillWidth by animateDpAsState(
+        targetValue = targetWidth,
+        animationSpec = spring(
+            dampingRatio = 0.72f,
+            stiffness = Spring.StiffnessMediumLow
+        ),
+        label = "pillWidth"
+    )
+    val bgColor by animateColorAsState(
+        targetValue = when (state) {
+            VoiceKeyboardState.IDLE -> palette.accent
+            VoiceKeyboardState.RECORDING -> palette.panel
+            VoiceKeyboardState.PROCESSING -> palette.processing
+        },
+        animationSpec = tween(260),
+        label = "pillBg"
+    )
+    val logoAlpha by animateFloatAsState(
+        targetValue = if (state == VoiceKeyboardState.IDLE) 0f else 1f,
+        animationSpec = tween(260),
+        label = "logoAlpha"
+    )
+    val logoScale by animateFloatAsState(
+        targetValue = if (state == VoiceKeyboardState.IDLE) 0.4f else 1f,
+        animationSpec = spring(dampingRatio = 0.65f, stiffness = Spring.StiffnessMedium),
+        label = "logoScale"
+    )
+    val smoothAmp by animateFloatAsState(
+        targetValue = audioAmplitude.coerceIn(0f, 1f),
+        animationSpec = tween(90, easing = FastOutSlowInEasing),
+        label = "smoothAmp"
+    )
+
+    val inf = rememberInfiniteTransition(label = "voiceWavePhase")
+    val wavePhase by inf.animateFloat(
+        initialValue = 0f,
+        targetValue = (2.0 * Math.PI).toFloat(),
+        animationSpec = infiniteRepeatable(
+            animation = tween(1400, easing = LinearEasing),
+            repeatMode = RepeatMode.Restart
+        ),
+        label = "wavePhase"
+    )
+    val spinDeg by inf.animateFloat(
+        initialValue = 0f,
+        targetValue = 360f,
+        animationSpec = infiniteRepeatable(
+            animation = tween(1050, easing = LinearEasing),
+            repeatMode = RepeatMode.Restart
+        ),
+        label = "spinDeg"
+    )
+    val idleBreath by inf.animateFloat(
+        initialValue = 1f,
+        targetValue = 1.12f,
+        animationSpec = infiniteRepeatable(
+            animation = tween(1200, easing = FastOutSlowInEasing),
+            repeatMode = RepeatMode.Reverse
+        ),
+        label = "idleBreath"
+    )
+
+    Box(contentAlignment = Alignment.Center) {
+        if (state == VoiceKeyboardState.IDLE) {
+            Box(
+                modifier = Modifier
+                    .size(78.dp)
+                    .scale(idleBreath)
+                    .clip(CircleShape)
+                    .background(palette.accent.copy(alpha = 0.16f))
+            )
+        }
+        Surface(
+            modifier = Modifier
+                .width(pillWidth)
+                .height(66.dp)
+                .clip(RoundedCornerShape(33.dp))
+                .border(
+                    width = if (state == VoiceKeyboardState.RECORDING) 1.5.dp else 0.dp,
+                    color = if (state == VoiceKeyboardState.RECORDING) palette.accent else Color.Transparent,
+                    shape = RoundedCornerShape(33.dp)
+                )
+                .clickable { onMicTap() },
+            shape = RoundedCornerShape(33.dp),
+            color = bgColor,
+            shadowElevation = 9.dp
+        ) {
+            when (state) {
+                VoiceKeyboardState.IDLE -> {
+                    Box(contentAlignment = Alignment.Center) {
+                        Icon(
+                            imageVector = Icons.Default.Mic,
+                            contentDescription = "Tap to talk",
+                            tint = Color.White,
+                            modifier = Modifier.size(30.dp)
+                        )
+                    }
+                }
+                VoiceKeyboardState.RECORDING -> {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = 10.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        // Left ~1/3: Swaralipi Logo animates in smoothly
+                        Box(
+                            modifier = Modifier.weight(1f),
+                            contentAlignment = Alignment.Center
+                        ) {
+                            Image(
+                                painter = painterResource(id = R.drawable.swaralipi_logo),
+                                contentDescription = "Swaralipi listening",
+                                modifier = Modifier
+                                    .size(38.dp)
+                                    .scale(logoScale + smoothAmp * 0.1f)
+                                    .alpha(logoAlpha)
+                                    .clip(CircleShape)
+                            )
+                        }
+
+                        // Right ~2/3: Live audio-reactive smooth Canvas wave + live timer
+                        Box(
+                            modifier = Modifier
+                                .weight(2f)
+                                .height(46.dp)
+                                .padding(start = 2.dp, end = 4.dp),
+                            contentAlignment = Alignment.Center
+                        ) {
+                            val accentColor = palette.accent
+                            val waveColor2 = palette.recording
+                            Canvas(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .height(34.dp)
+                            ) {
+                                val w = size.width
+                                val h = size.height
+                                val mid = h / 2f
+                                // Quiet = calm sleepy line (~2px); Loud = energetic smooth waves (~15px)
+                                val ampPx = (2f + smoothAmp * (mid - 3f)).coerceIn(2f, mid - 2f)
+                                val speed = 1f + smoothAmp * 1.4f
+
+                                val path1 = Path()
+                                val path2 = Path()
+                                val steps = 36
+                                for (i in 0..steps) {
+                                    val t = i.toFloat() / steps.toFloat()
+                                    val x = t * w
+                                    val env = kotlin.math.sin(t * Math.PI).toFloat()
+                                    val y1 = mid + kotlin.math.sin(t * 9.0 + wavePhase * speed).toFloat() * ampPx * env
+                                    val y2 = mid + kotlin.math.sin(t * 6.5 - wavePhase * speed * 1.2 + 1.1).toFloat() * (ampPx * 0.62f) * env
+                                    if (i == 0) {
+                                        path1.moveTo(x, y1)
+                                        path2.moveTo(x, y2)
+                                    } else {
+                                        path1.lineTo(x, y1)
+                                        path2.lineTo(x, y2)
+                                    }
+                                }
+                                drawPath(
+                                    path = path2,
+                                    color = waveColor2.copy(alpha = 0.35f + smoothAmp * 0.4f),
+                                    style = Stroke(width = 2.5f, cap = StrokeCap.Round)
+                                )
+                                drawPath(
+                                    path = path1,
+                                    color = accentColor.copy(alpha = 0.55f + smoothAmp * 0.45f),
+                                    style = Stroke(width = 3.2f, cap = StrokeCap.Round)
+                                )
+                            }
+                            val mins = elapsedSecs / 60L
+                            val secs = elapsedSecs % 60L
+                            Text(
+                                text = String.format("%02d:%02d", mins, secs),
+                                fontSize = 9.sp,
+                                fontWeight = FontWeight.Bold,
+                                color = palette.ink.copy(alpha = 0.85f),
+                                modifier = Modifier.align(Alignment.BottomEnd)
+                            )
+                        }
+                    }
+                }
+                VoiceKeyboardState.PROCESSING -> {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = 12.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(10.dp)
+                    ) {
+                        Box(modifier = Modifier.size(36.dp), contentAlignment = Alignment.Center) {
+                            Image(
+                                painter = painterResource(id = R.drawable.swaralipi_logo),
+                                contentDescription = "Processing",
+                                modifier = Modifier
+                                    .size(26.dp)
+                                    .clip(CircleShape)
+                            )
+                            Canvas(modifier = Modifier.size(36.dp)) {
+                                drawArc(
+                                    color = Color.White,
+                                    startAngle = spinDeg,
+                                    sweepAngle = 110f,
+                                    useCenter = false,
+                                    style = Stroke(width = 2.8f, cap = StrokeCap.Round),
+                                    topLeft = Offset(1.5f, 1.5f),
+                                    size = Size(size.width - 3f, size.height - 3f)
+                                )
+                            }
+                        }
+                        Text(
+                            text = "Polishing…",
+                            color = Color.White,
+                            fontSize = 12.sp,
+                            fontWeight = FontWeight.SemiBold
+                        )
+                    }
                 }
             }
         }
@@ -1565,26 +1883,7 @@ private fun LiveControlRibbon(
         horizontalArrangement = Arrangement.spacedBy(6.dp),
         verticalAlignment = Alignment.CenterVertically
     ) {
-        // 0. Deck Switcher Pill (Voice vs Typing)
-        FilterChip(
-            selected = deckMode == DeckMode.TYPING,
-            onClick = onToggleDeckMode,
-            label = {
-                Text(
-                    if (deckMode == DeckMode.VOICE) "⌨️ Type" else "🎙️ Voice",
-                    fontSize = 11.sp,
-                    fontWeight = FontWeight.Bold
-                )
-            },
-            colors = FilterChipDefaults.filterChipColors(
-                selectedContainerColor = MaterialTheme.colorScheme.primary,
-                selectedLabelColor = Color.White,
-                containerColor = MaterialTheme.colorScheme.surfaceVariant,
-                labelColor = MaterialTheme.colorScheme.primary
-            ),
-            border = null,
-            shape = RoundedCornerShape(14.dp)
-        )
+        // Deck Switcher Pill lives on Voice Deck left flank & Typing Deck mic key
 
         // 1. Context Mode Chip
         Box {
@@ -1861,18 +2160,7 @@ private fun LiveControlRibbon(
             }
         }
 
-        // 6. Mini History Drawer Toggle Button
-        FilterChip(
-            selected = false,
-            onClick = onToggleHistoryDrawer,
-            label = { Text("🕒 History", fontSize = 11.sp, fontWeight = FontWeight.Medium) },
-            colors = FilterChipDefaults.filterChipColors(
-                containerColor = MaterialTheme.colorScheme.surfaceVariant,
-                labelColor = MaterialTheme.colorScheme.onSurfaceVariant
-            ),
-            border = null,
-            shape = RoundedCornerShape(14.dp)
-        )
+        // History button lives on Voice Deck left flank (zero duplicate)
     }
 }
 
@@ -2574,6 +2862,7 @@ fun TypingDeckView(
     onCharTap: (String) -> Unit,
     onSpace: () -> Unit,
     onBackspace: () -> Unit,
+    onDeleteWord: () -> Unit,
     onAction: () -> Unit,
     onCursorMoveLeft: () -> Unit,
     onCursorMoveRight: () -> Unit,
@@ -2665,29 +2954,21 @@ fun TypingDeckView(
                         )
                     }
 
-                    // Backspace Key
-                    Surface(
+                    // Backspace Key (Hold-to-Delete!)
+                    RepeatingBackspacePill(
+                        p = DarkSwaralipi.copy(
+                            panel = MaterialTheme.colorScheme.surfaceVariant,
+                            activeBg = MaterialTheme.colorScheme.primaryContainer,
+                            activeInk = MaterialTheme.colorScheme.onPrimaryContainer,
+                            ink = MaterialTheme.colorScheme.onSurfaceVariant
+                        ),
                         modifier = Modifier
                             .weight(1.4f)
-                            .height(44.dp)
-                            .clip(RoundedCornerShape(8.dp))
-                            .clickable {
-                                hapticTap()
-                                onBackspace()
-                            },
-                        color = MaterialTheme.colorScheme.surfaceVariant,
-                        shape = RoundedCornerShape(8.dp),
-                        tonalElevation = 2.dp
-                    ) {
-                        Box(contentAlignment = Alignment.Center) {
-                            Icon(
-                                imageVector = Icons.AutoMirrored.Filled.Backspace,
-                                contentDescription = "Backspace",
-                                modifier = Modifier.size(20.dp),
-                                tint = MaterialTheme.colorScheme.onSurfaceVariant
-                            )
-                        }
-                    }
+                            .height(44.dp),
+                        cornerRadius = 8.dp,
+                        onBackspace = onBackspace,
+                        onDeleteWord = onDeleteWord
+                    )
                 }
             }
 
@@ -2695,71 +2976,40 @@ fun TypingDeckView(
                 val bnRow1 = listOf("ক", "খ", "গ", "ঘ", "ঙ", "চ", "ছ", "জ", "ঝ", "ঞ")
                 val bnRow2 = listOf("ট", "ঠ", "ড", "ঢ", "ণ", "ত", "থ", "দ", "ধ", "ন")
                 val bnRow3 = listOf("প", "ফ", "ব", "ভ", "ম", "য", "র", "ল", "শ", "স")
-                val bnRow4 = listOf("া", "ি", "ী", "ু", "ূ", "ে", "ৈ", "ো", "ৌ", "্", "ৎ", "ং", "ঃ", "ঁ")
+                val bnRow4a = listOf("া", "ি", "ী", "ু", "ূ", "ে", "ৈ", "ো", "ৌ", "্")
+                val bnRow4b = listOf("হ", "ড়", "ঢ়", "য়", "ৎ", "ং", "ঃ", "ঁ")
 
                 BengaliKeyRow(keys = bnRow1, onKeyClick = { hapticTap(); onCharTap(it) })
                 BengaliKeyRow(keys = bnRow2, onKeyClick = { hapticTap(); onCharTap(it) })
+                BengaliKeyRow(keys = bnRow3, onKeyClick = { hapticTap(); onCharTap(it) })
+                BengaliKeyRow(keys = bnRow4a, onKeyClick = { hapticTap(); onCharTap(it) })
 
                 Row(
                     modifier = Modifier.fillMaxWidth(),
                     horizontalArrangement = Arrangement.spacedBy(4.dp),
                     verticalAlignment = Alignment.CenterVertically
                 ) {
-                    bnRow3.forEach { key ->
+                    bnRow4b.forEach { key ->
                         KeyCap(
                             text = key,
                             modifier = Modifier.weight(1f),
                             onClick = { hapticTap(); onCharTap(key) }
                         )
                     }
-                    Surface(
+                    RepeatingBackspacePill(
+                        p = DarkSwaralipi.copy(
+                            panel = MaterialTheme.colorScheme.surfaceVariant,
+                            activeBg = MaterialTheme.colorScheme.primaryContainer,
+                            activeInk = MaterialTheme.colorScheme.onPrimaryContainer,
+                            ink = MaterialTheme.colorScheme.onSurfaceVariant
+                        ),
                         modifier = Modifier
-                            .weight(1.3f)
-                            .height(44.dp)
-                            .clip(RoundedCornerShape(8.dp))
-                            .clickable { hapticTap(); onBackspace() },
-                        color = MaterialTheme.colorScheme.surfaceVariant,
-                        shape = RoundedCornerShape(8.dp),
-                        tonalElevation = 2.dp
-                    ) {
-                        Box(contentAlignment = Alignment.Center) {
-                            Icon(
-                                imageVector = Icons.AutoMirrored.Filled.Backspace,
-                                contentDescription = "Backspace",
-                                modifier = Modifier.size(20.dp),
-                                tint = MaterialTheme.colorScheme.onSurfaceVariant
-                            )
-                        }
-                    }
-                }
-
-                Row(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .horizontalScroll(rememberScrollState()),
-                    horizontalArrangement = Arrangement.spacedBy(4.dp),
-                    verticalAlignment = Alignment.CenterVertically
-                ) {
-                    bnRow4.forEach { sign ->
-                        Surface(
-                            modifier = Modifier
-                                .height(38.dp)
-                                .clip(RoundedCornerShape(6.dp))
-                                .clickable { hapticTap(); onCharTap(sign) },
-                            color = MaterialTheme.colorScheme.surfaceVariant,
-                            shape = RoundedCornerShape(6.dp),
-                            tonalElevation = 2.dp
-                        ) {
-                            Box(modifier = Modifier.padding(horizontal = 10.dp), contentAlignment = Alignment.Center) {
-                                Text(
-                                    text = sign,
-                                    fontSize = 15.sp,
-                                    fontWeight = FontWeight.Bold,
-                                    color = MaterialTheme.colorScheme.onSurface
-                                )
-                            }
-                        }
-                    }
+                            .weight(1.5f)
+                            .height(44.dp),
+                        cornerRadius = 8.dp,
+                        onBackspace = onBackspace,
+                        onDeleteWord = onDeleteWord
+                    )
                 }
             }
 
@@ -2783,25 +3033,20 @@ fun TypingDeckView(
                             onClick = { hapticTap(); onCharTap(key) }
                         )
                     }
-                    Surface(
+                    RepeatingBackspacePill(
+                        p = DarkSwaralipi.copy(
+                            panel = MaterialTheme.colorScheme.surfaceVariant,
+                            activeBg = MaterialTheme.colorScheme.primaryContainer,
+                            activeInk = MaterialTheme.colorScheme.onPrimaryContainer,
+                            ink = MaterialTheme.colorScheme.onSurfaceVariant
+                        ),
                         modifier = Modifier
                             .weight(1.4f)
-                            .height(44.dp)
-                            .clip(RoundedCornerShape(8.dp))
-                            .clickable { hapticTap(); onBackspace() },
-                        color = MaterialTheme.colorScheme.surfaceVariant,
-                        shape = RoundedCornerShape(8.dp),
-                        tonalElevation = 2.dp
-                    ) {
-                        Box(contentAlignment = Alignment.Center) {
-                            Icon(
-                                imageVector = Icons.AutoMirrored.Filled.Backspace,
-                                contentDescription = "Backspace",
-                                modifier = Modifier.size(20.dp),
-                                tint = MaterialTheme.colorScheme.onSurfaceVariant
-                            )
-                        }
-                    }
+                            .height(44.dp),
+                        cornerRadius = 8.dp,
+                        onBackspace = onBackspace,
+                        onDeleteWord = onDeleteWord
+                    )
                 }
             }
         }

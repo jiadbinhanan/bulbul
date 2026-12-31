@@ -3406,13 +3406,53 @@ async fn sync_webdav_now(
     
     let res = webdav::run_sync(&db, &cfg, &dir).await.map_err(|e| format!("{e:#}"))?;
     
-    if let Some(ts) = res.last_sync_at {
-        let mut c = state.config.lock();
-        c.webdav_last_sync_at = Some(ts);
-        let _ = config::save(&c);
+    let profile_updated = res.recovered_display_name.is_some() || res.recovered_avatar_data_url.is_some();
+    if res.last_sync_at.is_some() || profile_updated {
+        let (name_out, avatar_out) = {
+            let mut c = state.config.lock();
+            if let Some(ts) = res.last_sync_at {
+                c.webdav_last_sync_at = Some(ts);
+            }
+            if let Some(ref name) = res.recovered_display_name {
+                if c.display_name.trim().is_empty() {
+                    c.display_name = name.clone();
+                }
+            }
+            if let Some(ref av) = res.recovered_avatar_data_url {
+                if c.avatar_data_url.trim().is_empty() {
+                    c.avatar_data_url = av.clone();
+                }
+            }
+            let _ = config::save(&c);
+            (c.display_name.clone(), c.avatar_data_url.clone())
+        };
+        if profile_updated {
+            let _ = app.emit(
+                "config-changed",
+                serde_json::json!({
+                    "display_name": name_out,
+                    "avatar_data_url": avatar_out,
+                }),
+            );
+        }
     }
     
     Ok(res)
+}
+
+#[tauri::command]
+async fn backup_webdav_credentials(app: AppHandle) -> Result<(), String> {
+    let state = app.state::<AppState>();
+    let cfg = state.config.lock().clone();
+    if !cfg.webdav_enabled {
+        return Ok(());
+    }
+    let client = webdav::WebdavClient::from_config(&cfg).map_err(|e| format!("{e:#}"))?;
+    let _ = client
+        .merge_and_backup_credentials(&state.db, &cfg)
+        .await
+        .map_err(|e| format!("{e:#}"))?;
+    Ok(())
 }
 
 #[tauri::command]
@@ -3464,6 +3504,8 @@ async fn get_webdav_sync_status(
             quota: None,
             total_records_synced: 0,
             message: "WebDAV sync is disabled".to_string(),
+            recovered_display_name: None,
+            recovered_avatar_data_url: None,
         });
     }
     let client = match webdav::WebdavClient::from_config(&cfg) {
@@ -3474,6 +3516,8 @@ async fn get_webdav_sync_status(
             quota: None,
             total_records_synced: 0,
             message: format!("WebDAV configuration error: {e:#}"),
+            recovered_display_name: None,
+            recovered_avatar_data_url: None,
         }),
     };
     
@@ -3484,6 +3528,8 @@ async fn get_webdav_sync_status(
             quota: Some(q),
             total_records_synced: 0,
             message: "Connected to WebDAV".to_string(),
+            recovered_display_name: None,
+            recovered_avatar_data_url: None,
         }),
         Err(e) => Ok(webdav::SyncStatusResult {
             connected: false,
@@ -3491,6 +3537,8 @@ async fn get_webdav_sync_status(
             quota: None,
             total_records_synced: 0,
             message: format!("Connection failed: {e:#}"),
+            recovered_display_name: None,
+            recovered_avatar_data_url: None,
         }),
     }
 }
@@ -3691,6 +3739,7 @@ pub fn run() {
             rerun_post_process,
             test_webdav_connection,
             sync_webdav_now,
+            backup_webdav_credentials,
             restore_webdav_backup,
             get_webdav_sync_status,
             prune_unpinned_cloud_audio,
@@ -5850,7 +5899,7 @@ async fn process_pipeline(
     #[cfg(target_os = "windows")]
     if let Some(ref typed_arc) = live_typed {
         let already_typed = typed_arc.lock().clone();
-        if !already_typed.is_empty() {
+        if !already_typed.is_empty() && !final_text.trim().is_empty() {
             if already_typed == final_text {
                 handled_via_live_box = true;
             } else {
@@ -5861,8 +5910,7 @@ async fn process_pipeline(
                     .count();
                 let erase_chars = already_typed.chars().count().saturating_sub(common_chars);
                 let replace_res = if final_text.contains('\n') || erase_chars > 16 {
-                    // Instant single-frame replace: Shift+Left selection + single Ctrl+V
-                    // (cuts 900-char rewrite from ~2s down to ~100ms with zero visible gap).
+                    // Instant single-frame replace: Shift+Left selection + verified Ctrl+V
                     inject::replace_block_fast(already_typed.chars().count(), &final_text)
                 } else {
                     inject::replace_suffix(&already_typed, &final_text)
@@ -5875,6 +5923,9 @@ async fn process_pipeline(
                     Err(e) => tracing::warn!("live box final replacement failed: {e:#}"),
                 }
             }
+        } else if !already_typed.is_empty() {
+            // Never erase already-streamed text with an empty final string.
+            handled_via_live_box = true;
         }
     }
     #[cfg(not(target_os = "windows"))]

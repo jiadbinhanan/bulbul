@@ -78,12 +78,22 @@ class SwaralipiForegroundService : Service() {
     /// focus shifts by the time transcription returns.
     private var pendingAppPackage: String? = null
 
-    /// The snooze drop-target shown at the bottom of the screen while the
-    /// bubble is being dragged; dropping the bubble onto it snoozes Swaralipi.
-    /// Its center (screen px) is cached so the drag-end hit-test is cheap.
     private var snoozeTargetView: SnoozeTargetView? = null
     private var snoozeCenterX = 0
     private var snoozeCenterY = 0
+    private var quickMenuView: View? = null
+    private val uiHandler = android.os.Handler(android.os.Looper.getMainLooper())
+    private val ampPoller = object : Runnable {
+        override fun run() {
+            val r = recorder
+            if (r != null && r.isRecording()) {
+                bubbleView?.setAmplitude(r.amplitude)
+                uiHandler.postDelayed(this, 50L)
+            } else {
+                bubbleView?.setAmplitude(0f)
+            }
+        }
+    }
 
     override fun onBind(intent: Intent?): IBinder? = null
 
@@ -95,7 +105,6 @@ class SwaralipiForegroundService : Service() {
         startInForeground()
         recorder = AudioRecorder(this)
         showBubble()
-        spawnModelConfigRefresh()
     }
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
@@ -108,20 +117,23 @@ class SwaralipiForegroundService : Service() {
 
     override fun onDestroy() {
         Log.i(TAG, "service onDestroy")
-        // Drop any in-flight recording on the floor so the mic
-        // releases — we don't want a half-finished clip lingering
-        // after the service dies.
-        try { recorder?.stop() } catch (_: Throwable) {}
+        uiHandler.removeCallbacks(ampPoller)
+        dismissQuickMenu()
+        try { recorder?.cancel() } catch (_: Throwable) {}
         recorder = null
         hideBubble()
         super.onDestroy()
     }
 
-    /// Tap-to-toggle: first tap starts recording, second tap stops, checks silence gate,
-    /// processes via structured Rust JNI pipeline, and injects into the focused field.
+    /// Single tap: toggle dictation straight into the focused input field.
     private fun onBubbleTap() {
+        if (quickMenuView != null) {
+            dismissQuickMenu()
+            return
+        }
         val r = recorder ?: return
         if (r.isRecording()) {
+            uiHandler.removeCallbacks(ampPoller)
             val durMs = r.elapsedMs()
             val peak = r.peakAmplitude
             val pcm = r.stopRawPcm()
@@ -132,9 +144,10 @@ class SwaralipiForegroundService : Service() {
         }
     }
 
+    /// Long press: open compact floating Quick Settings pill menu (Mode, Language, Engine, Snooze, Settings).
     private fun onBubbleLongPress() {
-        val r = recorder ?: return
-        if (!r.isRecording()) startBubbleRecording(r)
+        if (recorder?.isRecording() == true) return
+        toggleQuickMenu()
     }
 
     private fun startBubbleRecording(r: AudioRecorder) {
@@ -148,8 +161,11 @@ class SwaralipiForegroundService : Service() {
         val ok = r.start()
         if (ok) {
             pendingAppPackage = SwaralipiAccessibilityService.targetPackage
+            bubbleView?.setDone(false)
             bubbleView?.setProcessing(false)
             bubbleView?.setRecording(true)
+            uiHandler.removeCallbacks(ampPoller)
+            uiHandler.post(ampPoller)
             restoreNormalNotification()
         } else {
             Log.w(TAG, "recorder failed to start — RECORD_AUDIO probably not granted")
@@ -158,14 +174,177 @@ class SwaralipiForegroundService : Service() {
     }
 
     private fun onBubbleHoldReleased() {
-        val r = recorder ?: return
-        if (r.isRecording()) {
-            val durMs = r.elapsedMs()
-            val peak = r.peakAmplitude
-            val pcm = r.stopRawPcm()
-            bubbleView?.setRecording(false)
-            if (pcm != null) processCapturedAudio(pcm, durMs, peak)
+        // Long-press now opens the Quick Settings menu instead of hold-to-talk.
+    }
+
+    private fun toggleQuickMenu() {
+        if (quickMenuView != null) {
+            dismissQuickMenu()
+            return
         }
+        val wm = getSystemService(Context.WINDOW_SERVICE) as? WindowManager ?: return
+        val bp = bubbleParams ?: return
+        val menu = buildQuickMenuView()
+        val overlayType = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+            WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY
+        } else {
+            @Suppress("DEPRECATION")
+            WindowManager.LayoutParams.TYPE_PHONE
+        }
+        val screenW = resources.displayMetrics.widthPixels
+        val screenH = resources.displayMetrics.heightPixels
+        val menuW = dp(228)
+        val menuH = dp(270)
+        val posX = if (bp.x > screenW / 2) (bp.x - menuW + dp(48)).coerceAtLeast(dp(12)) else bp.x.coerceIn(dp(12), (screenW - menuW - dp(12)).coerceAtLeast(dp(12)))
+        val posY = if (bp.y > screenH / 2) (bp.y - menuH - dp(8)).coerceAtLeast(dp(24)) else (bp.y + dp(62)).coerceAtMost((screenH - menuH - dp(24)).coerceAtLeast(dp(24)))
+
+        val params = WindowManager.LayoutParams(
+            menuW,
+            WindowManager.LayoutParams.WRAP_CONTENT,
+            overlayType,
+            WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE,
+            PixelFormat.TRANSLUCENT,
+        ).apply {
+            gravity = Gravity.TOP or Gravity.START
+            x = posX
+            y = posY
+        }
+        try {
+            wm.addView(menu, params)
+            quickMenuView = menu
+        } catch (t: Throwable) {
+            Log.w(TAG, "quick menu addView failed", t)
+        }
+    }
+
+    private fun dismissQuickMenu() {
+        val v = quickMenuView ?: return
+        try {
+            (getSystemService(Context.WINDOW_SERVICE) as WindowManager).removeView(v)
+        } catch (_: Throwable) {}
+        quickMenuView = null
+    }
+
+    private fun buildQuickMenuView(): View {
+        val container = android.widget.LinearLayout(this).apply {
+            orientation = android.widget.LinearLayout.VERTICAL
+            val pad = dp(12)
+            setPadding(pad, pad, pad, pad)
+            background = android.graphics.drawable.GradientDrawable().apply {
+                setColor(Color.parseColor("#EE1D1D20"))
+                cornerRadius = dp(18).toFloat()
+                setStroke(dp(1), Color.parseColor("#55D7835D"))
+            }
+            elevation = dp(10).toFloat()
+        }
+
+        fun addChipRow(label: String, value: String, onClick: () -> Unit) {
+            val row = android.widget.LinearLayout(this).apply {
+                orientation = android.widget.LinearLayout.HORIZONTAL
+                gravity = Gravity.CENTER_VERTICAL
+                val lp = android.widget.LinearLayout.LayoutParams(
+                    android.widget.LinearLayout.LayoutParams.MATCH_PARENT,
+                    android.widget.LinearLayout.LayoutParams.WRAP_CONTENT
+                )
+                lp.bottomMargin = dp(6)
+                layoutParams = lp
+                setPadding(dp(10), dp(8), dp(10), dp(8))
+                background = android.graphics.drawable.GradientDrawable().apply {
+                    setColor(Color.parseColor("#FF29292D"))
+                    cornerRadius = dp(10).toFloat()
+                }
+                setOnClickListener {
+                    onClick()
+                    dismissQuickMenu()
+                    toggleQuickMenu()
+                }
+            }
+            val titleTv = android.widget.TextView(this).apply {
+                text = label
+                textSize = 11f
+                setTextColor(Color.parseColor("#FF9D9894"))
+                layoutParams = android.widget.LinearLayout.LayoutParams(0, android.widget.LinearLayout.LayoutParams.WRAP_CONTENT, 1f)
+            }
+            val valTv = android.widget.TextView(this).apply {
+                text = value
+                textSize = 12f
+                setTypeface(null, android.graphics.Typeface.BOLD)
+                setTextColor(Color.parseColor("#FFD7835D"))
+            }
+            row.addView(titleTv)
+            row.addView(valTv)
+            container.addView(row)
+        }
+
+        val modes = try { SwaralipiBridge.fetchContextModes() } catch (_: Throwable) { emptyList() }
+        val activeModeId = SwaralipiConfig.activeContextModeId(this)
+        val activeModeName = modes.find { it.id == activeModeId }?.name ?: "Default"
+        addChipRow("Mode", activeModeName.take(16)) {
+            if (modes.isNotEmpty()) {
+                val idx = modes.indexOfFirst { it.id == activeModeId }
+                val next = modes[(idx + 1) % modes.size]
+                SwaralipiConfig.setActiveContextModeId(this, next.id)
+                showToast("Mode: ${next.name}")
+            }
+        }
+
+        val langs = listOf("bn-IN" to "বাংলা", "bn-IN-tech" to "Banglish Tech", "en" to "English", "auto" to "Auto")
+        val curLang = SwaralipiConfig.language(this)
+        val curLangLabel = langs.find { it.first == curLang }?.second ?: curLang
+        addChipRow("Language", curLangLabel) {
+            val idx = langs.indexOfFirst { it.first == curLang }
+            val next = langs[(idx + 1) % langs.size]
+            SwaralipiConfig.setLanguage(this, next.first)
+            showToast("Language: ${next.second}")
+        }
+
+        val engines = listOf("tinyasr" to "Offline", "tinyasr_hybrid" to "Hybrid", "cloud" to "Cloud")
+        val curEngine = SwaralipiConfig.sttProvider(this)
+        val curEngineLabel = engines.find { it.first == curEngine }?.second ?: curEngine
+        addChipRow("Engine", curEngineLabel) {
+            val idx = engines.indexOfFirst { it.first == curEngine }
+            val next = engines[(idx + 1) % engines.size]
+            SwaralipiConfig.setSttProvider(this, next.first)
+            showToast("Engine: ${next.second}")
+        }
+
+        val actions = android.widget.LinearLayout(this).apply {
+            orientation = android.widget.LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+            layoutParams = android.widget.LinearLayout.LayoutParams(
+                android.widget.LinearLayout.LayoutParams.MATCH_PARENT,
+                android.widget.LinearLayout.LayoutParams.WRAP_CONTENT
+            ).apply { topMargin = dp(2) }
+        }
+        fun actionBtn(text: String, bg: String, fg: String, onClick: () -> Unit): android.widget.TextView =
+            android.widget.TextView(this).apply {
+                this.text = text
+                textSize = 11f
+                gravity = Gravity.CENTER
+                setTypeface(null, android.graphics.Typeface.BOLD)
+                setTextColor(Color.parseColor(fg))
+                setPadding(dp(6), dp(8), dp(6), dp(8))
+                background = android.graphics.drawable.GradientDrawable().apply {
+                    setColor(Color.parseColor(bg))
+                    cornerRadius = dp(9).toFloat()
+                }
+                layoutParams = android.widget.LinearLayout.LayoutParams(0, android.widget.LinearLayout.LayoutParams.WRAP_CONTENT, 1f).apply {
+                    marginEnd = dp(4)
+                }
+                setOnClickListener {
+                    dismissQuickMenu()
+                    onClick()
+                }
+            }
+
+        actions.addView(actionBtn("Snooze", "#FF36363B", "#FFF7F3EE") { snoozeNow() })
+        actions.addView(actionBtn("Settings", "#FF36363B", "#FFF7F3EE") {
+            val intent = Intent(this, MainActivity::class.java).apply { flags = Intent.FLAG_ACTIVITY_NEW_TASK }
+            startActivity(intent)
+        })
+        actions.addView(actionBtn("✕", "#FF4D231C", "#FFFFB4A6") { /* dismiss only */ })
+        container.addView(actions)
+        return container
     }
 
     private fun showToast(msg: String, length: Int = android.widget.Toast.LENGTH_SHORT) {
@@ -225,6 +404,9 @@ class SwaralipiForegroundService : Service() {
                     })
 
                     if (!injected) clipboardFallback(result.activeText)
+                    bubbleView?.setProcessing(false)
+                    bubbleView?.setDone(true)
+                    uiHandler.postDelayed({ bubbleView?.setDone(false) }, 750L)
                 } else {
                     val msg = result.error.ifBlank { "কোনো কথা শোনা যায়নি বা API Key চেক করুন।" }
                     Log.i(TAG, "bubble transcript blank: $msg")
@@ -826,8 +1008,16 @@ private class BubbleView(context: Context, private val cb: BubbleCallbacks) : Vi
         style = Paint.Style.STROKE
         strokeWidth = 6f
     }
+    private val arcPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+        color = COLOR_TERRACOTTA
+        style = Paint.Style.STROKE
+        strokeWidth = 5f
+        strokeCap = Paint.Cap.ROUND
+    }
     private var recording = false
     private var processing = false
+    private var done = false
+    private var amplitude = 0f
     private var pulse = 0f
     private var pulser: android.animation.ValueAnimator? = null
 
@@ -874,7 +1064,7 @@ private class BubbleView(context: Context, private val cb: BubbleCallbacks) : Vi
     fun setRecording(active: Boolean) {
         post {
             recording = active
-            if (active) processing = false
+            if (active) { processing = false; done = false }
             updatePulser()
             invalidate()
         }
@@ -883,9 +1073,25 @@ private class BubbleView(context: Context, private val cb: BubbleCallbacks) : Vi
     fun setProcessing(active: Boolean) {
         post {
             processing = active
-            if (active) recording = false
+            if (active) { recording = false; done = false }
             updatePulser()
             invalidate()
+        }
+    }
+
+    fun setDone(active: Boolean) {
+        post {
+            done = active
+            if (active) { recording = false; processing = false }
+            updatePulser()
+            invalidate()
+        }
+    }
+
+    fun setAmplitude(amp: Float) {
+        post {
+            amplitude = amp.coerceIn(0f, 1f)
+            if (recording) invalidate()
         }
     }
 
@@ -893,8 +1099,9 @@ private class BubbleView(context: Context, private val cb: BubbleCallbacks) : Vi
         pulser?.cancel(); pulser = null
         if (recording || processing) {
             pulser = android.animation.ValueAnimator.ofFloat(0f, 1f).apply {
-                duration = if (recording) 950 else 1300
+                duration = if (recording) 950 else 1100
                 repeatCount = android.animation.ValueAnimator.INFINITE
+                interpolator = android.view.animation.LinearInterpolator()
                 addUpdateListener { pulse = it.animatedValue as Float; invalidate() }
                 start()
             }
@@ -902,19 +1109,29 @@ private class BubbleView(context: Context, private val cb: BubbleCallbacks) : Vi
     }
 
     override fun onDraw(canvas: Canvas) {
-        val pad = 8f
+        val pad = 9f
         tileRect.set(pad, pad, width - pad, height - pad)
-        val radius = tileRect.width() * TILE_CORNER_FRACTION
+        val cx = tileRect.centerX()
+        val cy = tileRect.centerY()
+        val radius = tileRect.width() / 2f
 
-        // Warm Swaralipi espresso rounded tile with subtle terracotta accent border.
         tilePaint.color = when {
+            done -> COLOR_DONE_BG
             recording -> COLOR_RECORDING_BG
             processing -> COLOR_PROCESSING_BG
             else -> COLOR_ESPRESSO
         }
-        canvas.drawRoundRect(tileRect, radius, radius, tilePaint)
-        if (!recording && !processing) {
-            canvas.drawRoundRect(tileRect, radius, radius, idleRingPaint)
+        canvas.drawCircle(cx, cy, radius, tilePaint)
+
+        when {
+            done -> {
+                idleRingPaint.color = COLOR_DONE_RING
+                canvas.drawCircle(cx, cy, radius, idleRingPaint)
+            }
+            !recording && !processing -> {
+                idleRingPaint.color = COLOR_TERRACOTTA
+                canvas.drawCircle(cx, cy, radius, idleRingPaint)
+            }
         }
 
         val bmp = birdBitmap
@@ -923,21 +1140,21 @@ private class BubbleView(context: Context, private val cb: BubbleCallbacks) : Vi
             val scale = maxSide / maxOf(bmp.width, bmp.height)
             val hw = bmp.width * scale / 2f
             val hh = bmp.height * scale / 2f
-            val cx = tileRect.centerX()
-            val cy = tileRect.centerY()
             birdDst.set(cx - hw, cy - hh, cx + hw, cy + hh)
             canvas.drawBitmap(bmp, null, birdDst, birdPaint)
         }
 
-        if (recording || processing) {
-            pulsePaint.color = if (recording) COLOR_RECORDING else COLOR_TERRACOTTA
-            pulsePaint.alpha = (115 + (1f - pulse) * 140).toInt().coerceIn(0, 255)
-            val grow = pulse * (if (recording) 3.8f else 2.2f)
+        if (recording) {
+            val grow = pulse * 4f + amplitude * 6f
+            pulsePaint.color = COLOR_RECORDING
+            pulsePaint.alpha = (110 + (1f - pulse) * 145).toInt().coerceIn(0, 255)
+            canvas.drawCircle(cx, cy, radius + grow * 0.65f, pulsePaint)
+        } else if (processing) {
             val rr = android.graphics.RectF(
-                tileRect.left - grow, tileRect.top - grow,
-                tileRect.right + grow, tileRect.bottom + grow,
+                tileRect.left - 3f, tileRect.top - 3f,
+                tileRect.right + 3f, tileRect.bottom + 3f,
             )
-            canvas.drawRoundRect(rr, radius + grow, radius + grow, pulsePaint)
+            canvas.drawArc(rr, pulse * 360f, 110f, false, arcPaint)
         }
     }
 
@@ -1008,6 +1225,8 @@ private class BubbleView(context: Context, private val cb: BubbleCallbacks) : Vi
         private val COLOR_RECORDING = Color.parseColor("#D7835D")
         private val COLOR_RECORDING_BG = Color.parseColor("#4D231C")
         private val COLOR_PROCESSING_BG = Color.parseColor("#3B2E29")
+        private val COLOR_DONE_BG = Color.parseColor("#1D3B38")
+        private val COLOR_DONE_RING = Color.parseColor("#5EC8C0")
     }
 }
 

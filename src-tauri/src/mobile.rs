@@ -1909,6 +1909,59 @@ fn show_keyboard_picker() -> Result<(), String> {
     Ok(())
 }
 
+#[tauri::command]
+fn get_android_permissions_status() -> Value {
+    #[cfg(target_os = "android")]
+    {
+        if let Ok(raw) = jni_bridge::call_main_activity_static_string("permissionsStatusJson") {
+            if let Ok(v) = serde_json::from_str::<Value>(&raw) {
+                return v;
+            }
+        }
+    }
+    json!({
+        "microphone": false,
+        "overlay": false,
+        "accessibility": false
+    })
+}
+
+#[tauri::command]
+fn open_accessibility_settings() -> Result<(), String> {
+    #[cfg(target_os = "android")]
+    {
+        jni_bridge::call_main_activity_static("openAccessibilitySettings")?;
+    }
+    Ok(())
+}
+
+#[tauri::command]
+fn open_overlay_settings() -> Result<(), String> {
+    #[cfg(target_os = "android")]
+    {
+        jni_bridge::call_main_activity_static("openOverlaySettings")?;
+    }
+    Ok(())
+}
+
+#[tauri::command]
+fn request_microphone_permission() -> Result<(), String> {
+    #[cfg(target_os = "android")]
+    {
+        jni_bridge::call_main_activity_static("requestMicrophonePermission")?;
+    }
+    Ok(())
+}
+
+#[tauri::command]
+fn refresh_floating_bubble() -> Result<(), String> {
+    #[cfg(target_os = "android")]
+    {
+        let _ = jni_bridge::call_main_activity_static("refreshFloatingBubble");
+    }
+    Ok(())
+}
+
 // ---------- V2 Multi-Phase Dictation & History (SQLite single source of truth) ----------
 
 #[tauri::command]
@@ -2390,7 +2443,7 @@ async fn test_webdav_connection(
 
 #[tauri::command]
 async fn sync_webdav_now(
-    _app: tauri::AppHandle,
+    app: tauri::AppHandle,
 ) -> Result<webdav::SyncStatusResult, String> {
     let cfg = config::load();
     let db = db::open().map_err(|e| format!("Failed to open DB: {e:#}"))?;
@@ -2398,13 +2451,50 @@ async fn sync_webdav_now(
     
     let res = webdav::run_sync(&db, &cfg, &dir).await.map_err(|e| format!("{e:#}"))?;
     
-    if let Some(ts) = res.last_sync_at {
+    let profile_updated = res.recovered_display_name.is_some() || res.recovered_avatar_data_url.is_some();
+    if res.last_sync_at.is_some() || profile_updated {
         let mut c = cfg.clone();
-        c.webdav_last_sync_at = Some(ts);
+        if let Some(ts) = res.last_sync_at {
+            c.webdav_last_sync_at = Some(ts);
+        }
+        if let Some(ref name) = res.recovered_display_name {
+            if c.display_name.trim().is_empty() {
+                c.display_name = name.clone();
+            }
+        }
+        if let Some(ref av) = res.recovered_avatar_data_url {
+            if c.avatar_data_url.trim().is_empty() {
+                c.avatar_data_url = av.clone();
+            }
+        }
         let _ = config::save(&c);
+        if profile_updated {
+            let _ = app.emit(
+                "config-changed",
+                json!({
+                    "display_name": c.display_name,
+                    "avatar_data_url": c.avatar_data_url,
+                }),
+            );
+        }
     }
     
     Ok(res)
+}
+
+#[tauri::command]
+async fn backup_webdav_credentials() -> Result<(), String> {
+    let cfg = config::load();
+    if !cfg.webdav_enabled {
+        return Ok(());
+    }
+    let db = db::open().map_err(|e| format!("Failed to open DB: {e:#}"))?;
+    let client = webdav::WebdavClient::from_config(&cfg).map_err(|e| format!("{e:#}"))?;
+    let _ = client
+        .merge_and_backup_credentials(&db, &cfg)
+        .await
+        .map_err(|e| format!("{e:#}"))?;
+    Ok(())
 }
 
 #[tauri::command]
@@ -2450,6 +2540,8 @@ async fn get_webdav_sync_status(
             quota: None,
             total_records_synced: 0,
             message: "WebDAV sync is disabled".to_string(),
+            recovered_display_name: None,
+            recovered_avatar_data_url: None,
         });
     }
     let client = match webdav::WebdavClient::from_config(&cfg) {
@@ -2460,6 +2552,8 @@ async fn get_webdav_sync_status(
             quota: None,
             total_records_synced: 0,
             message: format!("WebDAV configuration error: {e:#}"),
+            recovered_display_name: None,
+            recovered_avatar_data_url: None,
         }),
     };
     
@@ -2470,6 +2564,8 @@ async fn get_webdav_sync_status(
             quota: Some(q),
             total_records_synced: 0,
             message: "Connected to WebDAV".to_string(),
+            recovered_display_name: None,
+            recovered_avatar_data_url: None,
         }),
         Err(e) => Ok(webdav::SyncStatusResult {
             connected: false,
@@ -2477,6 +2573,8 @@ async fn get_webdav_sync_status(
             quota: None,
             total_records_synced: 0,
             message: format!("Connection failed: {e:#}"),
+            recovered_display_name: None,
+            recovered_avatar_data_url: None,
         }),
     }
 }
@@ -3645,6 +3743,19 @@ pub mod jni_bridge {
         Ok(())
     }
 
+    pub fn call_main_activity_static_string(method: &str) -> Result<String, String> {
+        let vm = JVM.get().ok_or_else(|| "JavaVM not initialized yet".to_string())?;
+        let mut env = vm.attach_current_thread().map_err(|e| e.to_string())?;
+        let class = env.find_class("com/swaralipi/app/MainActivity").map_err(|e| e.to_string())?;
+        let val = env
+            .call_static_method(class, method, "()Ljava/lang/String;", &[])
+            .map_err(|e| e.to_string())?;
+        let obj = val.l().map_err(|e| e.to_string())?;
+        let jstr = JString::from(obj);
+        let out: String = env.get_string(&jstr).map_err(|e| e.to_string())?.into();
+        Ok(out)
+    }
+
     #[no_mangle]
     pub extern "system" fn Java_com_swaralipi_app_SwaralipiBridge_initDataDir(
         mut env: JNIEnv,
@@ -4086,6 +4197,11 @@ pub fn run() {
             complete_onboarding,
             open_keyboard_settings,
             show_keyboard_picker,
+            get_android_permissions_status,
+            open_accessibility_settings,
+            open_overlay_settings,
+            request_microphone_permission,
+            refresh_floating_bubble,
             // V2 Multi-Phase Dictation & History
             list_recordings_v2,
             count_recordings_v2,
@@ -4107,6 +4223,7 @@ pub fn run() {
             // WebDAV Cloud Sync
             test_webdav_connection,
             sync_webdav_now,
+            backup_webdav_credentials,
             restore_webdav_backup,
             get_webdav_sync_status,
             prune_unpinned_cloud_audio,

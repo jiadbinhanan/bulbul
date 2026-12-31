@@ -257,6 +257,11 @@ function App() {
             ? { active_context_mode_id: p.active_context_mode_id }
             : {}),
           ...(typeof p.hide_tray === "boolean" ? { hide_tray: p.hide_tray } : {}),
+          ...(typeof p.display_name === "string" ? { display_name: p.display_name } : {}),
+          ...(typeof p.avatar_data_url === "string" ? { avatar_data_url: p.avatar_data_url } : {}),
+          ...(typeof p.android_live_typing === "boolean"
+            ? { android_live_typing: p.android_live_typing }
+            : {}),
         };
       });
     });

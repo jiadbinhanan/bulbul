@@ -119,6 +119,10 @@ pub struct SyncStatusResult {
     pub quota: Option<WebdavQuota>,
     pub total_records_synced: usize,
     pub message: String,
+    #[serde(default)]
+    pub recovered_display_name: Option<String>,
+    #[serde(default)]
+    pub recovered_avatar_data_url: Option<String>,
 }
 
 // ---------------------------------------------------------------------------
@@ -436,6 +440,59 @@ impl WebdavClient {
         self.put_file("credentials.json.enc", encrypted, "application/octet-stream").await?;
         tracing::info!("Credentials and settings backed up encrypted to WebDAV");
         Ok(())
+    }
+
+    /// Non-destructively merges remote `credentials.json.enc` profile fields
+    /// (`display_name`, `avatar_data_url`, keys) with local config before uploading
+    /// so a fresh device with an empty DP never clobbers an existing cloud DP.
+    pub async fn merge_and_backup_credentials(
+        &self,
+        db: &Db,
+        cfg: &Config,
+    ) -> Result<(Option<String>, Option<String>)> {
+        let mut merged_cfg = cfg.clone();
+        let mut recovered_name: Option<String> = None;
+        let mut recovered_avatar: Option<String> = None;
+
+        if let Ok(encrypted) = self.get_file("credentials.json.enc").await {
+            if let Ok(decrypted) = decrypt_bytes(&self.password, &encrypted) {
+                if let Ok(remote) = serde_json::from_slice::<CredentialsBackup>(&decrypted) {
+                    if merged_cfg.display_name.trim().is_empty()
+                        && !remote.display_name.trim().is_empty()
+                    {
+                        merged_cfg.display_name = remote.display_name.clone();
+                        recovered_name = Some(remote.display_name);
+                    }
+                    if merged_cfg.avatar_data_url.trim().is_empty()
+                        && !remote.avatar_data_url.trim().is_empty()
+                    {
+                        merged_cfg.avatar_data_url = remote.avatar_data_url.clone();
+                        recovered_avatar = Some(remote.avatar_data_url);
+                    }
+                    if merged_cfg.groq_api_key.trim().is_empty()
+                        && !remote.groq_api_key.trim().is_empty()
+                    {
+                        merged_cfg.groq_api_key = remote.groq_api_key;
+                    }
+                    if merged_cfg.gemini_api_key.trim().is_empty()
+                        && !remote.gemini_api_key.trim().is_empty()
+                    {
+                        merged_cfg.gemini_api_key = remote.gemini_api_key;
+                    }
+                    if merged_cfg.cerebras_api_key.trim().is_empty()
+                        && !remote.cerebras_api_key.trim().is_empty()
+                    {
+                        merged_cfg.cerebras_api_key = remote.cerebras_api_key;
+                        if merged_cfg.cerebras_model.trim().is_empty() {
+                            merged_cfg.cerebras_model = remote.cerebras_model;
+                        }
+                    }
+                }
+            }
+        }
+
+        self.backup_credentials(db, &merged_cfg).await?;
+        Ok((recovered_name, recovered_avatar))
     }
 
     /// Restores credentials and settings from `credentials.json.enc`.
@@ -769,8 +826,11 @@ pub async fn run_sync(db: &Db, cfg: &Config, recordings_dir: &Path) -> Result<Sy
         let _ = db::sync_legacy_dictations_from_recordings(&conn);
     }
 
-    // (C) Backup encrypted credentials
-    let _ = client.backup_credentials(db, cfg).await;
+    // (C) Non-destructively merge remote profile fields (DP/name) then backup encrypted credentials
+    let (recovered_display_name, recovered_avatar_data_url) = client
+        .merge_and_backup_credentials(db, cfg)
+        .await
+        .unwrap_or((None, None));
 
     let now = SystemTime::now()
         .duration_since(UNIX_EPOCH)
@@ -785,6 +845,8 @@ pub async fn run_sync(db: &Db, cfg: &Config, recordings_dir: &Path) -> Result<Sy
         quota,
         total_records_synced: synced_count,
         message: format!("Successfully synced with WebDAV ({synced_count} records)"),
+        recovered_display_name,
+        recovered_avatar_data_url,
     })
 }
 

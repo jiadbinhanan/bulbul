@@ -428,78 +428,162 @@ export default function ContextModesView() {
                 </div>
 
                 <div className="form-group" style={{ marginBottom: 10 }}>
-                  <label>Speech-to-Text Engine (Smart suggestions for selected language)</label>
+                  <label>Speech Engine Source</label>
                   <div className="stt-rec-list">
                     <button
                       type="button"
                       className={`stt-rec-card ${sttProv === "auto" ? "selected" : ""}`}
                       onClick={() =>
-                        setEditingMode({ ...editingMode, stt_provider: "auto", stt_model: "" })
+                        setEditingMode({
+                          ...editingMode,
+                          stt_provider: "auto",
+                          stt_model: "",
+                          hybrid_cleanup_enabled: false,
+                        })
                       }
                     >
                       <div className="stt-rec-top">
-                        <span>Auto (Follow Settings)</span>
+                        <span>Auto (Smart Default)</span>
                         <span className="pill-mini free">AUTO</span>
                       </div>
                       <div className="stt-rec-reason">
-                        Uses Local TinyASR if enabled globally, else picks Gemini for Bengali or Groq for English.
+                        Automatically picks the best available engine for the selected language.
                       </div>
                     </button>
 
-                    {sttRecs.map((rec) => {
-                      const selected = sttProv === rec.provider;
-                      const badgeClass =
-                        rec.tier === "local"
-                          ? "local"
-                          : rec.status === "needs_download" || rec.status === "needs_key" || rec.status === "unsupported_pack"
-                            ? "warn"
-                            : "free";
+                    {(() => {
+                      const localRec = sttRecs.find((r) => r.provider === "tinyasr");
+                      const isLocal = sttProv === "tinyasr" || sttProv === "tinyasr_hybrid";
+                      const badgeClass = localRec?.status === "ready" ? "local" : "warn";
                       const badgeText =
-                        rec.status === "ready"
-                          ? rec.tier === "local" ? "INSTALLED" : rec.tier.toUpperCase()
-                          : rec.status === "needs_download"
+                        localRec?.status === "ready"
+                          ? "INSTALLED"
+                          : localRec?.status === "needs_download"
                             ? "DOWNLOAD 38MB"
-                            : rec.status === "needs_key"
-                              ? "NEEDS KEY"
-                              : "BN ONLY";
+                            : "BN ONLY";
                       return (
                         <button
-                          key={rec.provider}
                           type="button"
-                          className={`stt-rec-card ${selected ? "selected" : ""} ${!rec.recommended ? "dimmed" : ""}`}
+                          className={`stt-rec-card ${isLocal ? "selected" : ""}`}
                           onClick={() =>
                             setEditingMode({
                               ...editingMode,
-                              stt_provider: rec.provider,
-                              stt_model: rec.provider === "tinyasr" || rec.provider === "tinyasr_hybrid" ? "" : rec.model,
-                              hybrid_cleanup_enabled: rec.provider === "tinyasr_hybrid",
+                              stt_provider: editingMode.hybrid_cleanup_enabled
+                                ? "tinyasr_hybrid"
+                                : "tinyasr",
+                              stt_model: "",
                             })
                           }
                         >
                           <div className="stt-rec-top">
-                            <span>{rec.label}</span>
+                            <span>Offline Local (TinyASR)</span>
                             <span className={`pill-mini ${badgeClass}`}>{badgeText}</span>
                           </div>
-                          <div className="stt-rec-reason">{rec.reason}</div>
-                          {rec.warning && <div className="stt-rec-warn">⚠ {rec.warning}</div>}
+                          <div className="stt-rec-reason">
+                            100% on-device live streaming with zero API cost. Works best for Bengali.
+                          </div>
+                          {localRec?.warning && (
+                            <div className="stt-rec-warn">⚠ {localRec.warning}</div>
+                          )}
                         </button>
                       );
-                    })}
+                    })()}
+
+                    {(() => {
+                      const isCloud = sttProv === "gemini" || sttProv === "groq";
+                      return (
+                        <button
+                          type="button"
+                          className={`stt-rec-card ${isCloud ? "selected" : ""}`}
+                          onClick={() => {
+                            const prefCloud =
+                              sttProv === "gemini" || sttProv === "groq"
+                                ? sttProv
+                                : (editingMode.language || "").startsWith("bn")
+                                  ? "gemini"
+                                  : "groq";
+                            setEditingMode({
+                              ...editingMode,
+                              stt_provider: prefCloud,
+                              stt_model: "",
+                              hybrid_cleanup_enabled: false,
+                            });
+                          }}
+                        >
+                          <div className="stt-rec-top">
+                            <span>Cloud API (Gemini / Groq)</span>
+                            <span className="pill-mini free">CLOUD</span>
+                          </div>
+                          <div className="stt-rec-reason">
+                            Pick your cloud STT provider first, then choose its exact model below.
+                          </div>
+                        </button>
+                      );
+                    })()}
                   </div>
                 </div>
 
-                {sttModelOptions.length > 0 && (
-                  <div className="form-group" style={{ marginBottom: 0 }}>
-                    <label>STT Model Override (Optional)</label>
-                    <select
-                      value={editingMode.stt_model || ""}
-                      onChange={(e) => setEditingMode({ ...editingMode, stt_model: e.target.value })}
-                    >
-                      <option value="">Default / Automatic fallback chain</option>
-                      {sttModelOptions.map((m) => (
-                        <option key={m.id} value={m.id}>{formatModelOptionLabel(m)}</option>
-                      ))}
-                    </select>
+                {(sttProv === "tinyasr" || sttProv === "tinyasr_hybrid") && (
+                  <div className="form-group" style={{ marginBottom: 4 }}>
+                    <label className="checkbox-label">
+                      <input
+                        type="checkbox"
+                        checked={sttProv === "tinyasr_hybrid" || !!editingMode.hybrid_cleanup_enabled}
+                        onChange={(e) =>
+                          setEditingMode({
+                            ...editingMode,
+                            stt_provider: e.target.checked ? "tinyasr_hybrid" : "tinyasr",
+                            hybrid_cleanup_enabled: e.target.checked,
+                          })
+                        }
+                      />
+                      <span>Enable Smart Hybrid Cleanup (Banglish spelling & punctuation via LLM)</span>
+                    </label>
+                  </div>
+                )}
+
+                {(sttProv === "gemini" || sttProv === "groq") && (
+                  <div className="form-group-row" style={{ marginBottom: 0 }}>
+                    <div className="form-group flex-1" style={{ marginBottom: 0 }}>
+                      <label>Cloud STT Provider</label>
+                      <select
+                        value={sttProv}
+                        onChange={(e) =>
+                          setEditingMode({
+                            ...editingMode,
+                            stt_provider: e.target.value,
+                            stt_model: "",
+                          })
+                        }
+                      >
+                        <option value="gemini">Google Gemini (Best for Bengali & Banglish)</option>
+                        <option value="groq">Groq Whisper (Fastest for English & multilingual)</option>
+                      </select>
+                      {(() => {
+                        const provRec = sttRecs.find((r) => r.provider === sttProv);
+                        return provRec?.warning ? (
+                          <div className="stt-rec-warn" style={{ marginTop: 4 }}>
+                            ⚠ {provRec.warning}
+                          </div>
+                        ) : null;
+                      })()}
+                    </div>
+                    <div className="form-group flex-1" style={{ marginBottom: 0 }}>
+                      <label>STT Model</label>
+                      <select
+                        value={editingMode.stt_model || ""}
+                        onChange={(e) =>
+                          setEditingMode({ ...editingMode, stt_model: e.target.value })
+                        }
+                      >
+                        <option value="">Default / Automatic fallback chain</option>
+                        {sttModelOptions.map((m) => (
+                          <option key={m.id} value={m.id}>
+                            {formatModelOptionLabel(m)}
+                          </option>
+                        ))}
+                      </select>
+                    </div>
                   </div>
                 )}
               </div>

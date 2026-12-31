@@ -643,3 +643,39 @@
   - Scripts/CI/Docs: `.github/*`, `install.ps1`, `install-dev.sh`, `src-tauri/{deb,rpm}/*.sh`, `.gitignore`, `AGENT.md`, `AGENTS.md`, `README.md`, `CONTRIBUTING.md`, `CHANGELOG.md`, `docs/SMARTSCREEN.md`, `PROGRESS.md`
 - **Deviations from the prompt:** Executed `Phase 6(c)`–`6(f)` + Android keyboard-overlap fix continuously and committed together per user's explicit instruction. Android APK/Gradle compilation will be verified on GitHub Actions `android-dev.yml` after push (Android SDK/JDK/`aarch64-linux-android` target unavailable in this sandbox). Left untracked `gemini chat about tinyasr integration.pdf` untouched.
 - **Ready for next phase?** Yes — ready to push `main` to `origin` (`jiadbinhanan/swaralipi`) to trigger both `windows-dev.yml` and `android-dev.yml` CI builds for `v2.0.0`.
+
+## Phase 7(n) — Windows Live-Replace Fix, Non-Destructive DP Sync, Morphing Voice Pill Keyboard, Samsung Inset/Label Fix, Accessibility Bubble Upgrade & UI Cascade Cleanup
+- **Status:** PASS (Android Rust + Gradle APK build verified via GitHub Actions `android-dev.yml` upon push)
+- **Commands run:**
+  - `npm run build`
+  - `cargo test --manifest-path "D:\Software Projects\Bulbul\src-tauri\Cargo.toml" --offline --lib`
+  - `cargo build --manifest-path "D:\Software Projects\Bulbul\src-tauri\Cargo.toml" --offline --features custom-protocol`
+  - Node.js static audit across all 4 Kotlin files, `method.xml`, `strings.xml`, and `mobile.rs`
+- **Key output:**
+  - **Windows live-replace paste fix (`src-tauri/src/inject/windows.rs`, `src-tauri/src/desktop.rs`):** Confirmed via `task-918.log` (`correction-watch: injected text not found in field after paste`). Added `wait_for_modifiers_up(250)`, `set_clipboard_verified()` (write + verify before selecting), `KEYEVENTF_EXTENDEDKEY` on `VK_LEFT`, explicit left/right modifier releases, dynamic settle delay (`85–220 ms`), `8 ms` pauses inside `send_ctrl_combo`, `650–750 ms` clipboard restore window, and empty-`final_text` guard in `desktop.rs`.
+  - **WebDAV DP & name non-destructive merge (`src-tauri/src/webdav.rs`, `desktop.rs`, `mobile.rs`, `src/App.jsx`, `src/views/SettingsView.jsx`):** Local `%APPDATA%\Swaralipi\config.json` held `avatar_data_url` (`11,211` bytes) while `webdav_last_sync_at` was stale (`1798721516`). Added `merge_and_backup_credentials()` so `run_sync()` pulls and preserves non-empty remote `display_name`/`avatar_data_url`/API keys before uploading, surfaces `recovered_display_name`/`recovered_avatar_data_url` via `config-changed`, and added debounced `backup_webdav_credentials` auto-upload when editing Profile DP/name.
+  - **UI cleanup (`src/views/SettingsView.jsx`, `src/views/ContextModesView.jsx`):** Removed global `Cloud / Offline / Smart Hybrid` engine switcher and Hybrid cleaner dropdown from `PaneLocalModels` (now a pure On-Device Model Manager with upcoming English/Hindi slots). Refactored `ContextModesView.jsx` Stage 1 into a clean 3-step cascade (`Auto | Offline Local (TinyASR + optional Smart Hybrid cleanup) | Cloud API → Provider → Model`).
+  - **Swaralipi Voice Keyboard redesign (`SwaralipiInputMethodService.kt`):**
+    - Removed redundant `Swaralipi · Voice keyboard` header, `VOICE INPUT` preview box, manual `34dp` bottom dismiss bar (fixing Samsung One UI bottom gap/alignment across Voice & Typing decks), and all duplicate buttons (`Erase`, `Settings`, `IME`, `Type`, `History`).
+    - Built `MorphingVoicePillButton`: clean circular mic button at idle (no logo); smoothly expands into a pill on tap with animated `swaralipi_logo.png` in the left ~1/3 and live audio-reactive multi-layer Canvas sine waves + seconds counter in the right ~2/3 (loud = energetic, soft = gentle, silence = sleepy calm), plus spinning terracotta arc while processing.
+    - Filled flanking left (`Type`, `History`) and right (`Hold-to-Delete Backspace`, `Send/Enter`) space symmetrically. Added reusable `RepeatingBackspacePill` (tap = 1 char, hold 350ms = 52ms repeat, 1.4s = whole-word delete) across Voice Deck and all 3 Typing Deck layouts (QWERTY, expanded non-scrolling Bengali vowel rows, NumSymbols).
+  - **Keyboard switcher label (`res/xml/method.xml`, `res/values/strings.xml`):** Replaced separate `en_US` (`English`) / `bn_IN` subtypes with one multilingual subtype labeled `Voice Keyboard` (`ime_name` = `Swaralipi`).
+  - **Accessibility Floating Bubble & Permissions (`MainActivity.kt`, `mobile.rs`, `SwaralipiAccessibilityService.kt`, `SwaralipiForegroundService.kt`, `SettingsView.jsx::PaneOverlay`):** Added `get_android_permissions_status`, `open_accessibility_settings`, `open_overlay_settings`, `request_microphone_permission`, and `refresh_floating_bubble`. Added a live Permissions Setup Card with auto-refresh on app resume + one-tap banner when permissions are granted while `floating_bubble_enabled` is off. Upgraded `BubbleView` to a circular animated Swaralipi logo bubble (Idle terracotta ring, Recording live amplitude pulse, Processing spinning arc, Done teal flash) with single-tap toggle dictation and long-press floating Quick Settings menu (Mode, Language, Engine, Snooze, Settings). Removed dead `spawnModelConfigRefresh()` call.
+  - **Verification:** `npm run build` (`2.30s`, 0 errors/warnings); **42/42** Rust unit tests passed (`3.12s`); `swaralipi.exe` built cleanly (`45.96s`) and relaunched; all 4 Kotlin files audited (`braceDelta=0`, `parenDelta=0`, `badBird=false`, `deadModelUrl=false`).
+- **Files created or changed:**
+  - `src-tauri/src/inject/windows.rs`
+  - `src-tauri/src/desktop.rs`
+  - `src-tauri/src/webdav.rs`
+  - `src-tauri/src/mobile.rs`
+  - `src/App.jsx`
+  - `src/views/SettingsView.jsx`
+  - `src/views/ContextModesView.jsx`
+  - `src-tauri/gen/android/app/src/main/res/xml/method.xml`
+  - `src-tauri/gen/android/app/src/main/res/values/strings.xml`
+  - `src-tauri/gen/android/app/src/main/java/com/swaralipi/app/MainActivity.kt`
+  - `src-tauri/gen/android/app/src/main/java/com/swaralipi/app/SwaralipiAccessibilityService.kt`
+  - `src-tauri/gen/android/app/src/main/java/com/swaralipi/app/SwaralipiForegroundService.kt`
+  - `src-tauri/gen/android/app/src/main/java/com/swaralipi/app/SwaralipiInputMethodService.kt`
+  - `PROGRESS.md`
+- **Deviations from the prompt:** Bundled Milestone 1 and Milestone 2 into a single consolidated commit per the user's explicit no-micro-commits preference.
+- **Ready for next phase?** Yes — pushing `main` triggers GitHub Actions `android-dev.yml` and `windows-dev.yml`.

@@ -54,6 +54,55 @@ class MainActivity : TauriActivity() {
         imm?.showInputMethodPicker()
       }
     }
+
+    @JvmStatic
+    fun openAccessibilitySettings() {
+      instance?.let { ctx ->
+        val intent = Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS).apply {
+          flags = Intent.FLAG_ACTIVITY_NEW_TASK
+        }
+        ctx.startActivity(intent)
+      }
+    }
+
+    @JvmStatic
+    fun openOverlaySettings() {
+      instance?.let { ctx ->
+        val intent = Intent(
+          Settings.ACTION_MANAGE_OVERLAY_PERMISSION,
+          android.net.Uri.parse("package:${ctx.packageName}"),
+        ).apply {
+          flags = Intent.FLAG_ACTIVITY_NEW_TASK
+        }
+        ctx.startActivity(intent)
+      }
+    }
+
+    @JvmStatic
+    fun requestMicrophonePermission() {
+      instance?.let { ctx ->
+        ctx.runOnUiThread {
+          ActivityCompat.requestPermissions(ctx, arrayOf(Manifest.permission.RECORD_AUDIO), 101)
+        }
+      }
+    }
+
+    @JvmStatic
+    fun permissionsStatusJson(): String {
+      val ctx = instance ?: return """{"microphone":false,"overlay":false,"accessibility":false}"""
+      val mic = ContextCompat.checkSelfPermission(ctx, Manifest.permission.RECORD_AUDIO) ==
+        PackageManager.PERMISSION_GRANTED
+      val overlay = Settings.canDrawOverlays(ctx)
+      val a11y = SetupActivity.isAccessibilityServiceEnabled(
+        ctx, SwaralipiAccessibilityService::class.java,
+      )
+      return """{"microphone":$mic,"overlay":$overlay,"accessibility":$a11y}"""
+    }
+
+    @JvmStatic
+    fun refreshFloatingBubble() {
+      SwaralipiAccessibilityService.refreshBubbleState()
+    }
   }
 
   private var configObserver: FileObserver? = null

@@ -1,8 +1,9 @@
 <resources>
     <string name="app_name">Swaralipi</string>
     <string name="main_activity_title">Swaralipi</string>
-    <string name="accessibility_service_description">Swaralipi uses Accessibility to detect when you tap into a text input and to paste cleaned-up transcripts into the focused field. Audio is captured separately and only when you hold or tap the floating bubble.</string>
-    <string name="ime_name">Swaralipi AI Voice Keyboard</string>
+    <string name="accessibility_service_description">Swaralipi uses Accessibility to detect when you tap into a text input and to paste cleaned-up transcripts into the focused field. Audio is captured separately and only when you tap the floating bubble.</string>
+    <string name="ime_name">Swaralipi</string>
+    <string name="subtype_voice_keyboard">Voice Keyboard</string>
     <string name="subtype_bn_in">Bengali (India)</string>
     <string name="subtype_en_us">English</string>
 </resources>
