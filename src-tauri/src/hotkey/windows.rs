@@ -37,7 +37,7 @@ const RELEASE_POLL_MS: u64 = 10;
 /// (mod.rs) so a hotkey saved in config round-trips between the plugin
 /// path (which uses W3C `Code` values) and the release poller path
 /// (which needs OS VKs).
-fn key_name_to_vk(name: &str) -> Option<i32> {
+pub(crate) fn key_name_to_vk(name: &str) -> Option<i32> {
     let code: i32 = match name {
         "Space" => 0x20,
         "Tab" => 0x09,
@@ -99,6 +99,37 @@ fn is_key_down(vk: i32) -> bool {
 /// the orchestrator doesn't get stuck holding a recording open.
 pub fn stop_native_watchers() {
     crate::keyboard_hook::set_chord_mask(0);
+    crate::keyboard_hook::set_dictation_key_combo(0, 0);
+}
+
+/// Register a modifier+key dictation hotkey (e.g. `Alt+Z`) directly on the
+/// Windows `WH_KEYBOARD_LL` hook so start/stop toggles are instant and never
+/// miss or stall under `RegisterHotKey` + polling.
+pub fn spawn_key_combo_watcher(hotkey: ParsedHotkey) -> bool {
+    let Some(vk) = hotkey.key.as_deref().and_then(key_name_to_vk) else {
+        return false;
+    };
+    let mut mods = 0u8;
+    if hotkey.ctrl {
+        mods |= crate::keyboard_hook::MOD_CTRL;
+    }
+    if hotkey.shift {
+        mods |= crate::keyboard_hook::MOD_SHIFT;
+    }
+    if hotkey.alt {
+        mods |= crate::keyboard_hook::MOD_ALT;
+    }
+    if hotkey.meta {
+        mods |= crate::keyboard_hook::MOD_META;
+    }
+    crate::keyboard_hook::set_dictation_key_combo(mods, vk as u32);
+    tracing::info!(
+        "registered dictation key-combo (LL keyboard hook): {:?} mods=0b{:04b} vk=0x{:X}",
+        hotkey,
+        mods,
+        vk
+    );
+    true
 }
 
 /// Register a modifier-only chord (Ctrl+Win, Alt+Win, etc.) with the LL

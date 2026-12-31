@@ -304,3 +304,35 @@
   - `PROGRESS.md`
 - **Deviations from the prompt:** Prioritized live streaming + `opt-level = 3` speed fix + hotkey reliability fix directly in response to live Windows testing latency (`45-50s`). Deferred Opus decode for `rerun_transcription` (`RecordingCardV2.jsx`) to a follow-up step once user validates live streaming speed.
 - **Ready for next phase?** Ready for user live re-test on Windows (and host terminal Android build verification for Phase 7(b)).
+
+## Phase 7(d) — Direct Live Input-Box Typing, WH_KEYBOARD_LL Key-Combo Hotkeys, Instant Stop (< 1 ms), & Tray/Overlay Sync
+- **Status:** PASS
+- **Commands run:**
+  - `npm run build`
+  - `cargo test --manifest-path "D:\Software Projects\Bulbul\src-tauri\Cargo.toml" --offline --lib`
+  - `cargo build --manifest-path "D:\Software Projects\Bulbul\src-tauri\Cargo.toml" --offline --features custom-protocol`
+  - Live desktop test on `D:\Software Projects\Bulbul\src-tauri\target\debug\bulbul.exe` (`task-533`)
+- **Key output:**
+  - **Root cause #1 (`Alt+X` 5–10s slow stop & ghost re-triggers in both Tap and Hold modes):** `rec.finish_with_local_pcm()` ran synchronously on the orchestrator thread while `rusty-opus` / `ogg` / `hound` compiled at `opt-level = 0` (~0.38s per second of audio, blocking `emit_status("processing")` by 5.6–10.5s after `AGC boost`). Pressing `Alt+X` again during the stall queued stale `DictationPressed` events that fired ghost recordings immediately after unblock.
+  - **Fixes #1:**
+    - `src-tauri/Cargo.toml`: Added dev optimizations `[profile.dev.package.rusty-opus] opt-level = 3, codegen-units = 1`, `ogg` (`opt-level = 2`), `hound` (`opt-level = 2`).
+    - `src-tauri/src/audio.rs`: Split `Recorder::stop()` (`< 1 ms`, pauses WASAPI, drops `live_tx`, returns `CapturedAudio`) from off-thread `CapturedAudio::encode()` / `encode_if_audible()` and `quick_metrics()`, with per-stage timing debug logs.
+    - `src-tauri/src/desktop.rs`: Orchestrator stops capture instantaneously, captures exact `duration_ms` at stop time, emits `"processing"` immediately, and runs archival Opus/WAV encoding in parallel with TinyASR live finalization inside `spawn_blocking`.
+    - `src-tauri/src/keyboard_hook.rs`, `src-tauri/src/hotkey/windows.rs`, `src-tauri/src/hotkey/mod.rs`: Routed Windows modifier+key dictation combos (e.g. `Alt+Z`, `Alt+X`) directly through `WH_KEYBOARD_LL` (swallows auto-repeat, injects `MOD_ALT` state sync on release, cross-checks real modifier state in hold-to-talk mode, logs release events, `HOLD_THRESHOLD_MS = 500`).
+    - `src-tauri/src/inject/windows.rs`, `src-tauri/src/local_asr.rs`, `src-tauri/src/desktop.rs`: Removed live transcript text from the Overlay pill and wired direct Unicode live typing straight into the active input box via `SendInput(KEYEVENTF_UNICODE)` + `VK_BACK` suffix diff (`combine_stable_live_text`), flushing trailing words immediately before Phase 2 and updating in place after post-processing.
+  - **Root cause #2 (System tray icon / idle pill & `hide_tray` toggle desync):** `setup_overlay_window()` ignored `hide_tray_on_boot`; `hide_tray_after_grace()` blindly hid the tray at 500ms without cancellation or config re-check; `save_config()` ignored `hide_tray` mutations; `set_tray_visible` / `apply_overlay_visibility_for_state` touched Win32 tray/window off the main thread and saved config before confirming `tray.set_visible()`; `App.jsx` lacked a monotonic request guard.
+  - **Fixes #2:** Added `TRAY_VISIBILITY_GEN`, main-thread `apply_tray_visibility_sync()` with one retry + logging, `apply_overlay_visibility_on_main()` reading live `hide_tray` and `RECORDING_ACTIVE`, `async fn set_tray_visible`, `save_config()` `hide_tray` sync, boot `hide_tray_on_boot` handling + guarded `hide_tray_after_grace(500ms, 1500ms)`, and `hideTrayReqRef` optimistic guard in `src/App.jsx`.
+  - **Verification:** `npm run build` (`2.11s`); **36/36** Rust unit tests passed (`3.22s`); `bulbul.exe` built cleanly (`52.22s`, 0 errors); live 59.6s Bengali test confirmed `press -> listening = 7 ms`, `stop -> processing < 1 ms`, `tinyasr live session finalized = 665 ms` (468 chars / 83 words), parallel `audio: encode 59.57s = 2251 ms`, `tray: set_visible(false/true) ok`.
+- **Files created or changed:**
+  - `src-tauri/Cargo.toml`
+  - `src-tauri/src/audio.rs`
+  - `src-tauri/src/desktop.rs`
+  - `src-tauri/src/hotkey/mod.rs`
+  - `src-tauri/src/hotkey/windows.rs`
+  - `src-tauri/src/inject/windows.rs`
+  - `src-tauri/src/keyboard_hook.rs`
+  - `src-tauri/src/local_asr.rs`
+  - `src/App.jsx`
+  - `PROGRESS.md`
+- **Deviations from the prompt:** User requested committing these verified desktop fixes first before starting the Context Modes / Model Registry / Android parity overhaul (`Phase 7(e)`–`7(g)`).
+- **Ready for next phase?** Yes — proceeding to `Phase 7(e)` (Shared Model Registry & Mode-Centric Backend Fixes).

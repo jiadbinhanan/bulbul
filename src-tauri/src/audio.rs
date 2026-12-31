@@ -324,156 +324,46 @@ impl Recorder {
     }
 
     /// Stop recording and return WAV bytes plus signal metrics.
+    #[allow(dead_code)]
     pub fn finish(self) -> Result<RecordingResult> {
         self.finish_with_local_pcm(false)
+    }
+
+    /// Stop recording immediately (< 1 ms) without running any DSP, resampling,
+    /// WAV, or Opus encoding. Drops the live ASR sink to signal EOF right away,
+    /// pauses WASAPI so the mic indicator clears immediately, and returns raw
+    /// captured samples for off-thread encoding.
+    pub fn stop(self) -> CapturedAudio {
+        let live_tx = {
+            let g = slot().lock();
+            if let Some(pa) = g.as_ref() {
+                pa.state.recording.store(false, Ordering::Release);
+                pa.state.has_live_tx.store(false, Ordering::Release);
+                let tx = pa.state.live_tx.lock().take();
+                if let Err(e) = pa.stream.pause() {
+                    tracing::warn!("audio: stream.pause failed: {e}");
+                }
+                tx
+            } else {
+                None
+            }
+        };
+        drop(live_tx);
+        let samples = std::mem::take(&mut *self.state.samples.lock());
+        CapturedAudio {
+            samples,
+            sample_rate: self.sample_rate,
+            channels: self.channels,
+        }
     }
 
     /// Stop recording and return WAV/Opus bytes plus optional normalized
     /// 16 kHz mono f32 PCM samples for on-device ASR (`TinyASR`).
     /// When `include_local_pcm` is false (Cloud mode), zero extra allocation
     /// or resampling work is performed.
+    #[allow(dead_code)]
     pub fn finish_with_local_pcm(self, include_local_pcm: bool) -> Result<RecordingResult> {
-        // Stop the cpal callback from accepting more samples, then pause
-        // the WASAPI stream so the mic-indicator goes back to "off"
-        // between dictations. We drain the session buffer afterwards
-        // because the callback may still be mid-write when we flip the
-        // recording flag.
-        {
-            let g = slot().lock();
-            if let Some(pa) = g.as_ref() {
-                pa.state.recording.store(false, Ordering::Release);
-                pa.state.has_live_tx.store(false, Ordering::Release);
-                // Dropping the sender signals EOF immediately to any live ASR thread.
-                let _ = pa.state.live_tx.lock().take();
-                if let Err(e) = pa.stream.pause() {
-                    tracing::warn!("audio: stream.pause failed: {e}");
-                }
-            }
-        }
-        let samples = std::mem::take(&mut *self.state.samples.lock());
-
-        // Downmix to mono if needed.
-        let mono: Vec<i16> = if self.channels <= 1 {
-            samples
-        } else {
-            let ch = self.channels as usize;
-            samples
-                .chunks_exact(ch)
-                .map(|frame| {
-                    let sum: i32 = frame.iter().map(|&s| s as i32).sum();
-                    (sum / ch as i32) as i16
-                })
-                .collect()
-        };
-
-        // Capture the *pre-normalization* peak AND RMS. The silence gate
-        // upstream must look at both pre-AGC — otherwise AGC inflates the
-        // noise floor and the gate becomes useless. We want two metrics
-        // because peak alone is fooled by a single click in an otherwise
-        // silent room (a mouse-click spike can lift peak above -55 dBFS
-        // while average energy stays at room-tone levels), and RMS alone
-        // would be fooled by a sustained drone. Speech reliably has both
-        // a high peak AND a meaningful average — only ambient noise has
-        // one without the other.
-        let peak_dbfs = compute_peak_dbfs(&mono);
-        let rms_dbfs = compute_rms_dbfs(&mono);
-        let max_window_rms_dbfs = compute_max_window_rms_dbfs(&mono, self.sample_rate);
-        let seconds = if self.sample_rate == 0 {
-            0.0
-        } else {
-            mono.len() as f32 / self.sample_rate as f32
-        };
-
-        // Strip sub-speech rumble and DC before AGC + upload. Windows'
-        // microphone enhancement already high-passes the raw capture;
-        // ALSA/PulseAudio (Linux) and CoreAudio (macOS) hand us the raw
-        // signal, so low-frequency noise (fans, desk thumps, HVAC, DC
-        // offset) otherwise survives all the way to Whisper and drags
-        // accuracy down. 80 Hz sits below the speech fundamental, so
-        // nothing intelligible is removed. This is why the same mic
-        // transcribes cleanly on Windows but noisier on Linux/macOS.
-        let mono = high_pass(mono, self.sample_rate, HIGH_PASS_HZ);
-
-        // Loudness-target AGC. Whisper mistranscribes low-amplitude input,
-        // so we lift quiet speech to a healthy level. A pure peak-normalize
-        // is fooled by a single click that pins the peak while the actual
-        // speech stays quiet — common on raw Linux/macOS capture — so we
-        // also target the loudest 30 ms window's RMS and take whichever
-        // asks for MORE gain. The result is always >= the old peak-only
-        // gain, so the already-clean Windows path is never boosted less
-        // than before; a -1 dBFS peak ceiling guards against clipping and
-        // MAX_GAIN stops near-silence exploding into hiss.
-        let (normalized, applied_gain) = normalize_loudness(
-            mono,
-            self.sample_rate,
-            TARGET_PEAK_DBFS,
-            TARGET_RMS_DBFS,
-            PEAK_CEILING_DBFS,
-            MAX_GAIN_LINEAR,
-        );
-        if applied_gain > 1.01 {
-            tracing::info!(
-                "AGC boost: peak {:.1} dBFS -> ~{:.1} dBFS (gain {:.1}x)",
-                peak_dbfs,
-                peak_dbfs + 20.0 * applied_gain.log10(),
-                applied_gain
-            );
-        }
-
-        // Optional normalized 16 kHz mono f32 buffer for local TinyASR (handles
-        // any native mic sample rate including 44.1 kHz, 48 kHz, and 16 kHz).
-        let pcm_16k_f32 = if include_local_pcm {
-            crate::local_asr::resample_to_16k_f32(&normalized, self.sample_rate)
-        } else {
-            Vec::new()
-        };
-
-        // Resample to 16 kHz — Whisper's internal rate, so we're not throwing
-        // away anything by doing it locally with a proper anti-alias filter
-        // instead of uploading the full-rate WAV and letting Whisper downsample
-        // on its end. Cuts the upload payload to ~1/3 on a 48 kHz mic. Mics
-        // with other native rates pass through unchanged.
-        let (final_samples, out_rate) = if self.sample_rate == 48000 {
-            (decimate_48k_to_16k(&normalized), 16000u32)
-        } else {
-            (normalized, self.sample_rate)
-        };
-
-        let spec = hound::WavSpec {
-            channels: 1,
-            sample_rate: out_rate,
-            bits_per_sample: 16,
-            sample_format: hound::SampleFormat::Int,
-        };
-
-        let mut buf = Cursor::new(Vec::<u8>::new());
-        {
-            let mut writer = hound::WavWriter::new(&mut buf, spec).context("creating WAV writer")?;
-            for s in &final_samples {
-                writer.write_sample(*s)?;
-            }
-            writer.finalize()?;
-        }
-
-        let opus = if out_rate == 16000 {
-            crate::opus_encoder::encode_pcm_to_ogg_opus(&final_samples)
-                .unwrap_or_else(|e| {
-                    tracing::error!("Opus encoding failed: {e:#}");
-                    Vec::new()
-                })
-        } else {
-            Vec::new()
-        };
-
-        Ok(RecordingResult {
-            wav: buf.into_inner(),
-            opus,
-            pcm_16k_f32,
-            peak_dbfs,
-            rms_dbfs,
-            max_window_rms_dbfs,
-            seconds,
-        })
+        self.stop().encode(include_local_pcm)
     }
 
     pub fn captured_seconds(&self) -> f32 {
@@ -484,6 +374,243 @@ impl Recorder {
             len / (self.sample_rate as f32 * self.channels.max(1) as f32)
         }
     }
+}
+
+/// Raw captured PCM returned by `Recorder::stop()` in `< 1 ms`. All heavy DSP
+/// and container encoding runs later on a worker thread via `encode()` or
+/// `encode_if_audible()`.
+pub struct CapturedAudio {
+    samples: Vec<i16>,
+    sample_rate: u32,
+    channels: u16,
+}
+
+pub struct AudioMetrics {
+    pub peak_dbfs: f32,
+    pub rms_dbfs: f32,
+    pub max_window_rms_dbfs: f32,
+    pub seconds: f32,
+}
+
+impl CapturedAudio {
+    #[allow(dead_code)]
+    pub fn seconds(&self) -> f32 {
+        if self.sample_rate == 0 {
+            0.0
+        } else {
+            self.samples.len() as f32 / (self.sample_rate as f32 * self.channels.max(1) as f32)
+        }
+    }
+
+    fn into_mono(self) -> (Vec<i16>, u32) {
+        let mono = if self.channels <= 1 {
+            self.samples
+        } else {
+            let ch = self.channels as usize;
+            self.samples
+                .chunks_exact(ch)
+                .map(|frame| {
+                    let sum: i32 = frame.iter().map(|&s| s as i32).sum();
+                    (sum / ch as i32) as i16
+                })
+                .collect()
+        };
+        (mono, self.sample_rate)
+    }
+
+    /// Fast pre-AGC loudness check (no DSP, no WAV/Opus encoding).
+    pub fn quick_metrics(&self) -> AudioMetrics {
+        let ch = self.channels.max(1) as usize;
+        let sample_rate = self.sample_rate;
+        if self.samples.is_empty() || sample_rate == 0 {
+            return AudioMetrics {
+                peak_dbfs: -120.0,
+                rms_dbfs: -120.0,
+                max_window_rms_dbfs: -120.0,
+                seconds: 0.0,
+            };
+        }
+        let frames = self.samples.len() / ch;
+        let seconds = frames as f32 / sample_rate as f32;
+        if ch <= 1 {
+            return AudioMetrics {
+                peak_dbfs: compute_peak_dbfs(&self.samples),
+                rms_dbfs: compute_rms_dbfs(&self.samples),
+                max_window_rms_dbfs: compute_max_window_rms_dbfs(&self.samples, sample_rate),
+                seconds,
+            };
+        }
+        let mono: Vec<i16> = self
+            .samples
+            .chunks_exact(ch)
+            .map(|frame| {
+                let sum: i32 = frame.iter().map(|&s| s as i32).sum();
+                (sum / ch as i32) as i16
+            })
+            .collect();
+        AudioMetrics {
+            peak_dbfs: compute_peak_dbfs(&mono),
+            rms_dbfs: compute_rms_dbfs(&mono),
+            max_window_rms_dbfs: compute_max_window_rms_dbfs(&mono, sample_rate),
+            seconds,
+        }
+    }
+
+    /// Checks pre-AGC loudness first; returns `(None, metrics)` without running
+    /// DSP, WAV, or Opus encoding when the clip is below either threshold.
+    pub fn encode_if_audible(
+        self,
+        include_local_pcm: bool,
+        min_peak_dbfs: f32,
+        min_window_rms_dbfs: f32,
+    ) -> Result<(Option<RecordingResult>, AudioMetrics)> {
+        let (mono, sample_rate) = self.into_mono();
+        let metrics = AudioMetrics {
+            peak_dbfs: compute_peak_dbfs(&mono),
+            rms_dbfs: compute_rms_dbfs(&mono),
+            max_window_rms_dbfs: compute_max_window_rms_dbfs(&mono, sample_rate),
+            seconds: if sample_rate == 0 {
+                0.0
+            } else {
+                mono.len() as f32 / sample_rate as f32
+            },
+        };
+        if metrics.peak_dbfs < min_peak_dbfs
+            || metrics.max_window_rms_dbfs < min_window_rms_dbfs
+        {
+            return Ok((None, metrics));
+        }
+        let res = encode_mono(
+            mono,
+            sample_rate,
+            metrics.peak_dbfs,
+            metrics.rms_dbfs,
+            metrics.max_window_rms_dbfs,
+            metrics.seconds,
+            include_local_pcm,
+        )?;
+        Ok((Some(res), metrics))
+    }
+
+    pub fn encode(self, include_local_pcm: bool) -> Result<RecordingResult> {
+        let (mono, sample_rate) = self.into_mono();
+        let peak_dbfs = compute_peak_dbfs(&mono);
+        let rms_dbfs = compute_rms_dbfs(&mono);
+        let max_window_rms_dbfs = compute_max_window_rms_dbfs(&mono, sample_rate);
+        let seconds = if sample_rate == 0 {
+            0.0
+        } else {
+            mono.len() as f32 / sample_rate as f32
+        };
+        encode_mono(
+            mono,
+            sample_rate,
+            peak_dbfs,
+            rms_dbfs,
+            max_window_rms_dbfs,
+            seconds,
+            include_local_pcm,
+        )
+    }
+}
+
+fn encode_mono(
+    mono: Vec<i16>,
+    sample_rate: u32,
+    peak_dbfs: f32,
+    rms_dbfs: f32,
+    max_window_rms_dbfs: f32,
+    seconds: f32,
+    include_local_pcm: bool,
+) -> Result<RecordingResult> {
+    let t0 = Instant::now();
+    // Strip sub-speech rumble and DC before AGC + upload.
+    let mono = high_pass(mono, sample_rate, HIGH_PASS_HZ);
+    let t_hp = t0.elapsed();
+
+    // Loudness-target AGC.
+    let (normalized, applied_gain) = normalize_loudness(
+        mono,
+        sample_rate,
+        TARGET_PEAK_DBFS,
+        TARGET_RMS_DBFS,
+        PEAK_CEILING_DBFS,
+        MAX_GAIN_LINEAR,
+    );
+    let t_agc = t0.elapsed();
+    if applied_gain > 1.01 {
+        tracing::info!(
+            "AGC boost: peak {:.1} dBFS -> ~{:.1} dBFS (gain {:.1}x)",
+            peak_dbfs,
+            peak_dbfs + 20.0 * applied_gain.log10(),
+            applied_gain
+        );
+    }
+
+    // Optional normalized 16 kHz mono f32 buffer for local TinyASR fallback.
+    let pcm_16k_f32 = if include_local_pcm {
+        crate::local_asr::resample_to_16k_f32(&normalized, sample_rate)
+    } else {
+        Vec::new()
+    };
+
+    // Resample 48 kHz -> 16 kHz with anti-alias filter.
+    let (final_samples, out_rate) = if sample_rate == 48000 {
+        (decimate_48k_to_16k(&normalized), 16000u32)
+    } else {
+        (normalized, sample_rate)
+    };
+    let t_res = t0.elapsed();
+
+    let spec = hound::WavSpec {
+        channels: 1,
+        sample_rate: out_rate,
+        bits_per_sample: 16,
+        sample_format: hound::SampleFormat::Int,
+    };
+
+    let mut buf = Cursor::new(Vec::<u8>::new());
+    {
+        let mut writer = hound::WavWriter::new(&mut buf, spec).context("creating WAV writer")?;
+        for s in &final_samples {
+            writer.write_sample(*s)?;
+        }
+        writer.finalize()?;
+    }
+    let t_wav = t0.elapsed();
+
+    let opus = if out_rate == 16000 {
+        crate::opus_encoder::encode_pcm_to_ogg_opus(&final_samples)
+            .unwrap_or_else(|e| {
+                tracing::error!("Opus encoding failed: {e:#}");
+                Vec::new()
+            })
+    } else {
+        Vec::new()
+    };
+    let t_opus = t0.elapsed();
+
+    tracing::debug!(
+        "audio: encode {:.2}s done in {}ms (hp={}ms agc={}ms resample={}ms wav={}ms opus={}ms, opus_bytes={})",
+        seconds,
+        t_opus.as_millis(),
+        t_hp.as_millis(),
+        t_agc.saturating_sub(t_hp).as_millis(),
+        t_res.saturating_sub(t_agc).as_millis(),
+        t_wav.saturating_sub(t_res).as_millis(),
+        t_opus.saturating_sub(t_wav).as_millis(),
+        opus.len(),
+    );
+
+    Ok(RecordingResult {
+        wav: buf.into_inner(),
+        opus,
+        pcm_16k_f32,
+        peak_dbfs,
+        rms_dbfs,
+        max_window_rms_dbfs,
+        seconds,
+    })
 }
 
 pub struct RecordingResult {

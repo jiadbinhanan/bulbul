@@ -92,6 +92,13 @@ static CHORD_MASK: AtomicU8 = AtomicU8::new(0);
 /// / DictationReleased events to the orchestrator.
 static CHORD_ENGAGED: AtomicBool = AtomicBool::new(false);
 
+/// Optional modifier+key dictation combo (e.g. `Alt+Z`) handled directly in
+/// `WH_KEYBOARD_LL` on Windows instead of `RegisterHotKey` + polling.
+/// Eliminates missed stop toggles, `dict_active` deadlocks, and polling lag.
+static KEY_COMBO_MODS: AtomicU8 = AtomicU8::new(0);
+static KEY_COMBO_VK: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
+static KEY_COMBO_ENGAGED: AtomicBool = AtomicBool::new(false);
+
 /// One-shot OnceLock holding the mpsc sender from the orchestrator. The
 /// callback fires events through this; it's wrapped in Mutex<Option<>>
 /// so the sender can be swapped (e.g. across hot-reload during dev).
@@ -162,6 +169,26 @@ pub fn set_chord_mask(mask: u8) {
     }
 }
 
+/// Register (or clear, with `vk = 0`) a modifier+key dictation hotkey (e.g.
+/// `Alt+Z`) directly on the low-level keyboard hook. Fires immediately on
+/// physical key-down/key-up with zero polling delay and ignores `LLKHF_INJECTED`
+/// events so live `SendInput` typing never disturbs hotkey state.
+pub fn set_dictation_key_combo(mods: u8, vk: u32) {
+    let prev_vk = KEY_COMBO_VK.swap(vk, Ordering::AcqRel);
+    let prev_mods = KEY_COMBO_MODS.swap(mods, Ordering::AcqRel);
+    if prev_vk == vk && prev_mods == mods {
+        return;
+    }
+    tracing::info!(
+        "keyboard_hook: key combo set to mods=0b{:04b} vk=0x{:X}",
+        mods,
+        vk
+    );
+    if KEY_COMBO_ENGAGED.swap(false, Ordering::AcqRel) {
+        send_event(HotkeyEvent::DictationReleased);
+    }
+}
+
 // ─── Hook thread ──────────────────────────────────────────────────────
 
 unsafe fn hook_thread_main() {
@@ -225,7 +252,7 @@ unsafe fn hook_thread_main() {
             // Never churn the hook mid-chord: a re-install has a microscopic
             // window where the releasing KEYUP could be missed and leave a
             // recording stuck open. Wait for the next tick.
-            if !CHORD_ENGAGED.load(Ordering::Acquire) {
+            if !CHORD_ENGAGED.load(Ordering::Acquire) && !KEY_COMBO_ENGAGED.load(Ordering::Acquire) {
                 let had_hook = hook.is_some();
                 if let Some(h) = hook.take() {
                     let _ = UnhookWindowsHookEx(h);
@@ -240,10 +267,11 @@ unsafe fn hook_thread_main() {
                     _ => {}
                 }
                 // Surface persistent install failure to the UI. Only alarm when a
-                // chord hotkey is actually bound — a key-based hotkey doesn't use
-                // this hook, so a dead hook is irrelevant to it.
+                // hook-backed hotkey is actually bound.
                 fails = if hook.is_some() { 0 } else { fails.saturating_add(1) };
-                let alarm = fails >= 2 && CHORD_MASK.load(Ordering::Acquire) != 0;
+                let has_binding = CHORD_MASK.load(Ordering::Acquire) != 0
+                    || KEY_COMBO_VK.load(Ordering::Acquire) != 0;
+                let alarm = fails >= 2 && has_binding;
                 if alarm != alarm_reported {
                     alarm_reported = alarm;
                     emit_hotkey_health(!alarm);
@@ -357,6 +385,58 @@ unsafe extern "system" fn keyboard_hook_proc(
     };
     if new_held != prev_held {
         HELD_MODS.store(new_held, Ordering::Release);
+    }
+
+    // Branch 1: modifier+key dictation combo (e.g. Alt+Z, Ctrl+Space).
+    let combo_vk = KEY_COMBO_VK.load(Ordering::Acquire);
+    if combo_vk != 0 {
+        let combo_mods = KEY_COMBO_MODS.load(Ordering::Acquire);
+        let combo_engaged = KEY_COMBO_ENGAGED.load(Ordering::Acquire);
+        // Require all configured modifiers, and don't hijack a superset combo
+        // (e.g. Alt+Z must not steal Ctrl+Alt+Z Undo).
+        let extra_mods = (new_held & !combo_mods) & (MOD_CTRL | MOD_ALT | MOD_META);
+        let mods_ok = (new_held & combo_mods) == combo_mods && extra_mods == 0;
+
+        if !combo_engaged && is_keydown && vk == combo_vk && mods_ok {
+            if combo_mods != 0 && !crate::hotkey::tap_to_talk_enabled() {
+                let real = current_real_modifier_state();
+                if (real & combo_mods) != combo_mods {
+                    tracing::warn!(
+                        "keyboard_hook: false key-combo engagement averted — HELD_MODS=0b{:04b} real=0b{:04b} combo=0b{:04b}. Resyncing.",
+                        new_held,
+                        real,
+                        combo_mods
+                    );
+                    HELD_MODS.store(real, Ordering::Release);
+                    return CallNextHookEx(None, code, wparam, lparam);
+                }
+            }
+            KEY_COMBO_ENGAGED.store(true, Ordering::Release);
+            tracing::info!("keyboard_hook: key combo pressed (vk=0x{vk:X}, mods=0b{combo_mods:04b})");
+            send_event(HotkeyEvent::DictationPressed);
+            return LRESULT(1);
+        }
+        if combo_engaged && is_keydown && vk == combo_vk {
+            // Swallow auto-repeat while combo is held.
+            return LRESULT(1);
+        }
+        if combo_engaged
+            && ((is_keyup && vk == combo_vk)
+                || (mod_bit != 0 && is_keyup && (new_held & combo_mods) != combo_mods))
+        {
+            KEY_COMBO_ENGAGED.store(false, Ordering::Release);
+            tracing::debug!(
+                "keyboard_hook: key combo released (vk=0x{vk:X}, combo_vk=0x{combo_vk:X}, held=0b{new_held:04b})"
+            );
+            send_event(HotkeyEvent::DictationReleased);
+            if vk == combo_vk {
+                // Prevent Alt-menu tap trap when X/Z was swallowed while Alt was held.
+                if (combo_mods & MOD_ALT) != 0 {
+                    sync_chord_modifier_state_async(MOD_ALT);
+                }
+                return LRESULT(1);
+            }
+        }
     }
 
     // With no chord configured the hook is purely an observer. Fall

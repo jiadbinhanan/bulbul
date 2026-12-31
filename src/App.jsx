@@ -346,15 +346,21 @@ function App() {
     }
   }
 
-  // Show/hide the system-tray icon. The Rust side persists hide_tray
-  // into the config file and flips the live tray visibility in one
-  // call, so we mirror the value into local state on success.
+  // Show/hide the system-tray icon. Monotonic request guard prevents rapid
+  // toggles from reverting out of order; backend broadcasts
+  // "hide-tray-changed" as the single source of truth on success or failure.
+  const hideTrayReqRef = useRef(0);
   async function toggleHideTray(hide) {
+    const reqId = ++hideTrayReqRef.current;
+    const prev = config?.hide_tray;
+    setConfig((c) => (c ? { ...c, hide_tray: hide } : c));
     try {
       await invoke("set_tray_visible", { visible: !hide });
-      setConfig((prev) => ({ ...prev, hide_tray: hide }));
     } catch (e) {
       console.error("hide-tray toggle failed", e);
+      if (hideTrayReqRef.current === reqId) {
+        setConfig((c) => (c ? { ...c, hide_tray: prev } : c));
+      }
     }
   }
 

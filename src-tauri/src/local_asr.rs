@@ -163,6 +163,20 @@ fn combine_live_text(
     join_words(&all)
 }
 
+/// Joins stable live text (`committed + open`, omitting jittery streaming `tail`
+/// and temporary end-of-turn `"..."` markers) so direct input-box typing stays
+/// crisp and smooth without constant backspacing.
+fn combine_stable_live_text(
+    committed: &[tinyasr::Word],
+    open: &[tinyasr::Word],
+) -> String {
+    let mut all = Vec::with_capacity(committed.len() + open.len());
+    all.extend_from_slice(committed);
+    all.extend_from_slice(open);
+    let text = join_words(&all);
+    text.trim_end_matches("...").trim_end().to_string()
+}
+
 /// Runs a real-time streaming TinyASR `Session` while the user speaks.
 ///
 /// Audio chunks arrive as mono `i16` PCM at `src_rate` Hz over `rx`. When the
@@ -234,11 +248,10 @@ where
         }
         let events = session.push(&f32_16k);
         if apply_session_events(events, &mut committed, &mut open, &mut tail) {
-            let full = combine_live_text(&committed, &open, &tail);
-            let preview = format_tail_preview(&full, 36);
-            if !preview.is_empty() && preview != last_preview {
-                on_partial(&preview);
-                last_preview = preview;
+            let stable = combine_stable_live_text(&committed, &open);
+            if !stable.is_empty() && stable != last_preview {
+                on_partial(&stable);
+                last_preview = stable;
             }
         }
     }
@@ -686,6 +699,12 @@ mod tests {
         let prev = format_tail_preview(long, 16);
         assert!(prev.starts_with('…'));
         assert!(prev.chars().count() <= 16);
+
+        let w = vec![
+            tinyasr::Word { text: "আমি".into(), start: 0.0, end: 0.2, join: false },
+            tinyasr::Word { text: "বলছি...".into(), start: 0.2, end: 0.5, join: false },
+        ];
+        assert_eq!(combine_stable_live_text(&[], &w), "আমি বলছি");
     }
 
     #[test]

@@ -328,30 +328,13 @@ fn emit_status(app: &AppHandle, state: &'static str, message: Option<String>) {
             message: message.clone(),
         },
     );
-    // Respect the user's "hide tray icon" mode: when on, the overlay
-    // window is hidden during idle and shown only while a dictation is
-    // in flight. When off (default), the overlay stays visible across
-    // every state.
+    // Respect the user's "hide tray icon" mode on the UI main thread and force
+    // the overlay above Bulbul's own main window on active states.
     apply_overlay_visibility_for_state(app, state);
     // Wayland has no overlay pill, so mirror the dictation state onto the
     // system tray icon (or a one-shot notification when there's no tray).
     // No-op everywhere else.
     set_tray_activity(app, state);
-    // Force the overlay above Bulbul's own main window when an active state
-    // begins. `always_on_top: true` was set at window creation but Windows
-    // doesn't reliably honour that between same-process windows — we have
-    // to call SetWindowPos(HWND_TOPMOST, SWP_NOACTIVATE) ourselves, and
-    // dispatch it to the UI thread (some Win32 calls are flaky cross-thread).
-    if matches!(state, "listening" | "processing" | "injecting") {
-        let app_for_top = app.clone();
-        let _ = app.run_on_main_thread(move || {
-            if let Some(overlay) = app_for_top.get_webview_window("overlay") {
-                bring_overlay_to_top(&overlay);
-            } else {
-                tracing::warn!("emit_status: no overlay window found for state={state}");
-            }
-        });
-    }
     // After a terminal state, fall back to idle so the overlay shrinks.
     // Re-enter emit_status (not just app.emit) so the visibility logic
     // fires on the idle transition too.
@@ -364,40 +347,73 @@ fn emit_status(app: &AppHandle, state: &'static str, message: Option<String>) {
     }
 }
 
-/// Show or hide the overlay window based on the current dictation state
-/// and the user's `hide_tray` preference. When `hide_tray` is on, the
-/// overlay is hidden during `idle` so the screen is clean, and shown for
-/// every active state so the user always gets visual feedback while
-/// dictating. When `hide_tray` is off, the overlay stays visible at all
-/// times (idle just shows the small pill).
-fn apply_overlay_visibility_for_state(app: &AppHandle, state: &str) {
-    // Mirrors the current dictation state for the idle working-set
-    // trimmer (see `spawn_idle_working_set_trimmer`), which must never
-    // fire while a dictation is in flight. `emit_status` runs this on
-    // every single state transition, so this is as current as the
-    // dictation pipeline itself.
-    RECORDING_ACTIVE.store(state != "idle", std::sync::atomic::Ordering::Relaxed);
+/// Monotonic generation counter for tray visibility mutations.
+/// Prevents delayed boot `hide_tray_after_grace` calls or older rapid toggles
+/// from overwriting a newer user choice.
+static TRAY_VISIBILITY_GEN: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
 
-    let hide_tray = app.state::<AppState>().config.lock().hide_tray;
-    let Some(overlay) = app.get_webview_window("overlay") else { return; };
-    let should_show = !hide_tray || state != "idle";
-    let result = if should_show { overlay.show() } else { overlay.hide() };
-    if let Err(e) = result {
-        tracing::warn!("overlay visibility toggle failed (state={state}): {e}");
+/// Show or hide the overlay window on the UI main thread based on the latest
+/// `hide_tray` preference and `RECORDING_ACTIVE` state. Reading both values
+/// inside the main-thread closure guarantees out-of-order background threads
+/// can never apply a stale visibility state.
+fn apply_overlay_visibility_on_main(app: &AppHandle, force_topmost: bool) {
+    let app_clone = app.clone();
+    let _ = app.run_on_main_thread(move || {
+        let hide_tray = app_clone.state::<AppState>().config.lock().hide_tray;
+        let active = RECORDING_ACTIVE.load(std::sync::atomic::Ordering::Acquire);
+        let Some(overlay) = app_clone.get_webview_window("overlay") else {
+            if force_topmost && active {
+                tracing::warn!("emit_status: no overlay window found");
+            }
+            return;
+        };
+        let should_show = !hide_tray || active;
+        let result = if should_show { overlay.show() } else { overlay.hide() };
+        if let Err(e) = result {
+            tracing::warn!(
+                "overlay visibility toggle failed (hide_tray={hide_tray}, active={active}): {e}"
+            );
+        }
+        // Idle memory: trim the pill while idle; restore full perf while active.
+        set_webview_memory_level(&overlay, !active);
+        if should_show {
+            position_overlay(&app_clone);
+        }
+        if force_topmost && active {
+            bring_overlay_to_top(&overlay);
+        }
+    });
+}
+
+fn apply_overlay_visibility_for_state(app: &AppHandle, state: &str) {
+    // Mirrors the current dictation state for the idle working-set trimmer
+    // and the main-thread tray/overlay visibility sync.
+    RECORDING_ACTIVE.store(state != "idle", std::sync::atomic::Ordering::Release);
+    let force_topmost = matches!(state, "listening" | "processing" | "injecting");
+    apply_overlay_visibility_on_main(app, force_topmost);
+}
+
+/// Apply system-tray visibility on the UI main thread (owns the tray HWND on
+/// Windows). Must only be called from inside `run_on_main_thread`.
+fn apply_tray_visibility_sync(app: &AppHandle, visible: bool) -> Result<(), String> {
+    let res = if visible {
+        if let Some(tray) = app.tray_by_id("bulbul-tray") {
+            tray.set_visible(true).map_err(|e| format!("{e}"))
+        } else {
+            // Defensive fallback — rebuild the tray if somehow absent.
+            let has_key = app.state::<AppState>().config.lock().has_api_key();
+            setup_tray(app, has_key).map_err(|e| format!("{e}"))
+        }
+    } else if let Some(tray) = app.tray_by_id("bulbul-tray") {
+        tray.set_visible(false).map_err(|e| format!("{e}"))
+    } else {
+        Ok(())
+    };
+    match &res {
+        Ok(()) => tracing::info!("tray: set_visible({visible}) ok"),
+        Err(e) => tracing::warn!("tray: set_visible({visible}) failed: {e}"),
     }
-    // Idle memory: the pill is visible most of the time (unless hide_tray
-    // is on) but only actually *doing* anything during listening/
-    // processing/injecting. Trim it the rest of the time; restore full
-    // performance the moment a dictation state starts.
-    set_webview_memory_level(&overlay, state == "idle");
-    // X11 window managers re-place a window every time it's mapped, so the
-    // position set at creation is thrown away on the next show and the pill
-    // reappears wherever the WM likes (seen on Cinnamon: mid-screen, and
-    // somewhere new after each hide/unhide). Re-assert it on every show —
-    // cheap, and a no-op when it's already in the right spot.
-    if should_show {
-        position_overlay(app);
-    }
+    res
 }
 
 /// Ask WebView2 to trim a window's memory footprint while it's hidden or
@@ -1244,6 +1260,7 @@ fn save_config(
         prev_mouse_button,
         prev_overlay_position,
         prev_stt_provider,
+        prev_hide_tray,
     ) = {
         let cfg = state.config.lock();
         (
@@ -1259,6 +1276,7 @@ fn save_config(
             cfg.mouse_button.clone(),
             cfg.overlay_position.clone(),
             cfg.stt_provider.clone(),
+            cfg.hide_tray,
         )
     };
     config::save(&new_cfg).map_err(|e| format!("{e:#}"))?;
@@ -1274,7 +1292,19 @@ fn save_config(
     let next_telemetry = new_cfg.telemetry_enabled;
     let next_style = new_cfg.style_enabled;
     let next_stt_provider = new_cfg.stt_provider.clone();
+    let next_hide_tray = new_cfg.hide_tray;
     *state.config.lock() = new_cfg;
+
+    if prev_hide_tray != next_hide_tray {
+        TRAY_VISIBILITY_GEN.fetch_add(1, std::sync::atomic::Ordering::AcqRel);
+        let _ = app.emit("hide-tray-changed", next_hide_tray);
+        let app_clone = app.clone();
+        let _ = app.run_on_main_thread(move || {
+            let latest_hide = app_clone.state::<AppState>().config.lock().hide_tray;
+            let _ = apply_tray_visibility_sync(&app_clone, !latest_hide);
+        });
+        apply_overlay_visibility_on_main(&app, false);
+    }
 
     if prev_stt_provider != next_stt_provider {
         if !local_asr::is_local_provider(&next_stt_provider) {
@@ -2323,65 +2353,67 @@ fn set_autostart(
     config::save(&cfg).map_err(|e| format!("{e}"))
 }
 
-/// Toggle the system-tray icon at runtime. Persists `cfg.hide_tray` so
-/// the choice survives restart. We keep the tray icon allocated even
-/// when hidden — toggling `set_visible(true)` later is instant, whereas
-/// rebuilding the tray would mean re-wiring menus and event handlers.
+/// Toggle the system-tray icon at runtime on the UI main thread.
+/// Runs async so dispatching `run_on_main_thread` can never deadlock, bumps
+/// `TRAY_VISIBILITY_GEN` to cancel any delayed boot hide or stale toggle,
+/// retries transient Shell_NotifyIcon errors once, and only persists
+/// `cfg.hide_tray` / broadcasts `"hide-tray-changed"` after the live tray
+/// matches the requested state.
 #[tauri::command]
-fn set_tray_visible(
-    visible: bool,
-    state: tauri::State<'_, AppState>,
-    app: AppHandle,
-) -> Result<(), String> {
+async fn set_tray_visible(visible: bool, app: AppHandle) -> Result<(), String> {
+    let my_gen = TRAY_VISIBILITY_GEN.fetch_add(1, std::sync::atomic::Ordering::AcqRel) + 1;
+    let hide_tray = !visible;
+
+    let mut last_err = String::new();
+    let mut applied = false;
+    for attempt in 0..2 {
+        if TRAY_VISIBILITY_GEN.load(std::sync::atomic::Ordering::Acquire) != my_gen {
+            return Ok(());
+        }
+        let (tx, rx) = tokio::sync::oneshot::channel();
+        let app_for_main = app.clone();
+        if let Err(e) = app.run_on_main_thread(move || {
+            if TRAY_VISIBILITY_GEN.load(std::sync::atomic::Ordering::Acquire) != my_gen {
+                let _ = tx.send(Ok(()));
+                return;
+            }
+            let _ = tx.send(apply_tray_visibility_sync(&app_for_main, visible));
+        }) {
+            last_err = format!("dispatch to main thread failed: {e}");
+        } else {
+            match rx.await {
+                Ok(Ok(())) => {
+                    applied = true;
+                    break;
+                }
+                Ok(Err(e)) => last_err = e,
+                Err(_) => last_err = "main thread dropped tray visibility request".into(),
+            }
+        }
+        if attempt == 0 {
+            tokio::time::sleep(Duration::from_millis(150)).await;
+        }
+    }
+
+    if TRAY_VISIBILITY_GEN.load(std::sync::atomic::Ordering::Acquire) != my_gen {
+        return Ok(());
+    }
+    if !applied {
+        // Keep UI and overlay honest with the persisted config on failure.
+        let actual_hide = app.state::<AppState>().config.lock().hide_tray;
+        let _ = app.emit("hide-tray-changed", actual_hide);
+        apply_overlay_visibility_on_main(&app, false);
+        return Err(last_err);
+    }
+
     {
+        let state = app.state::<AppState>();
         let mut cfg = state.config.lock();
-        cfg.hide_tray = !visible;
+        cfg.hide_tray = hide_tray;
         config::save(&cfg).map_err(|e| format!("{e:#}"))?;
     }
-    // Broadcast (not just to whichever window called this): the overlay's
-    // own hide button and the Settings toggle both land here, and each
-    // window holds its own local snapshot of Config fetched once at
-    // mount — without this, toggling from one place left the other
-    // silently stale until its next unrelated save. Mirrors
-    // position_overlay's "overlay-position-changed" broadcast.
-    let _ = app.emit("hide-tray-changed", !visible);
-    if visible {
-        if let Some(tray) = app.tray_by_id("bulbul-tray") {
-            tray.set_visible(true).map_err(|e| format!("{e}"))?;
-        } else {
-            // Defensive fallback — the tray is now always built at startup
-            // (see setup()), so this shouldn't normally be reached. Kept in
-            // case that ever changes: build it now, visible.
-            let has_key = { app.state::<AppState>().config.lock().has_api_key() };
-            setup_tray(&app, has_key).map_err(|e| format!("{e}"))?;
-        }
-    } else if let Some(tray) = app.tray_by_id("bulbul-tray") {
-        tray.set_visible(false).map_err(|e| format!("{e}"))?;
-    }
-    // The user expects the pill to disappear the moment they toggle
-    // "Hide tray" on. We don't track current dictation state here, so
-    // we apply idle's visibility rule — if a dictation is in flight
-    // when the user toggles, the next emit_status will re-show the
-    // overlay correctly.
-    if !visible {
-        if let Some(overlay) = app.get_webview_window("overlay") {
-            let _ = overlay.hide();
-            set_webview_memory_level(&overlay, true);
-        }
-    } else if let Some(overlay) = app.get_webview_window("overlay") {
-        // Restore the always-visible behaviour when revealing the tray
-        // again — even in idle, the pill should be back on screen.
-        let _ = overlay.show();
-        set_webview_memory_level(&overlay, false);
-        // Re-assert the position: X11 window managers run their own
-        // placement every time a window is mapped, so a plain show() drops
-        // the pill wherever the WM likes (Cinnamon: top-left). Every show()
-        // site has to re-position — missing it here is why the pill landed
-        // wrong after a hide/unhide but snapped back to bottom-centre on the
-        // next dictation, which does go through
-        // apply_overlay_visibility_for_state.
-        position_overlay(&app);
-    }
+    let _ = app.emit("hide-tray-changed", hide_tray);
+    apply_overlay_visibility_on_main(&app, false);
     Ok(())
 }
 
@@ -3606,9 +3638,13 @@ pub fn run() {
             setup_tray(&handle, has_key_on_boot)?;
             let hide_tray_on_boot = handle.state::<AppState>().config.lock().hide_tray;
             if hide_tray_on_boot {
-                hide_tray_after_grace(&handle);
+                let boot_gen = TRAY_VISIBILITY_GEN.load(std::sync::atomic::Ordering::Acquire);
+                hide_tray_after_grace(&handle, boot_gen);
             }
-            setup_overlay_window(&handle, !defer_interface_for_pending_update)?;
+            setup_overlay_window(
+                &handle,
+                !defer_interface_for_pending_update && !hide_tray_on_boot,
+            )?;
             setup_scratchpad_window(&handle)?;
             reconcile_autostart(&handle);
 
@@ -3881,12 +3917,30 @@ fn setup_tray(app: &AppHandle, has_key: bool) -> tauri::Result<()> {
 /// that same not-ready-yet window and fail outright ("Error removing system
 /// tray icon"). Giving the initial add a short window to actually land
 /// before hiding sidesteps both failure modes.
-fn hide_tray_after_grace(app: &AppHandle) {
+fn hide_tray_after_grace(app: &AppHandle, expected_gen: u64) {
     let app = app.clone();
     std::thread::spawn(move || {
-        std::thread::sleep(std::time::Duration::from_millis(500));
-        if let Some(tray) = app.tray_by_id("bulbul-tray") {
-            let _ = tray.set_visible(false);
+        // Re-apply at 500ms and again at 2000ms to cover delayed Explorer
+        // readiness / TaskbarCreated broadcasts on OS boot, while aborting
+        // immediately if the user toggled tray visibility in the meantime.
+        for delay_ms in [500u64, 1500u64] {
+            std::thread::sleep(std::time::Duration::from_millis(delay_ms));
+            if TRAY_VISIBILITY_GEN.load(std::sync::atomic::Ordering::Acquire) != expected_gen {
+                return;
+            }
+            if !app.state::<AppState>().config.lock().hide_tray {
+                return;
+            }
+            let app_for_main = app.clone();
+            let _ = app.run_on_main_thread(move || {
+                if TRAY_VISIBILITY_GEN.load(std::sync::atomic::Ordering::Acquire) != expected_gen {
+                    return;
+                }
+                if !app_for_main.state::<AppState>().config.lock().hide_tray {
+                    return;
+                }
+                let _ = apply_tray_visibility_sync(&app_for_main, false);
+            });
         }
     });
 }
@@ -4097,6 +4151,7 @@ fn spawn_orchestrator(handle: AppHandle, rx: std::sync::mpsc::Receiver<HotkeyEve
             Recorder,
             PendingDictation,
             Option<std::thread::JoinHandle<anyhow::Result<String>>>,
+            Option<Arc<Mutex<String>>>,
         )> = None;
         let reset_tap_for = |e: &HotkeyEvent| {
             if matches!(e, HotkeyEvent::PolishDictationPressed) {
@@ -4172,6 +4227,7 @@ fn spawn_orchestrator(handle: AppHandle, rx: std::sync::mpsc::Receiver<HotkeyEve
                         cfg.mode.clone()
                     };
                     let pre_recorder = Instant::now();
+                    let fg_app = window_info::foreground_app();
                     let rec_res = if use_local {
                         let (live_tx, live_rx) = std::sync::mpsc::sync_channel::<Vec<i16>>(512);
                         match Recorder::start_with_live_sink(live_tx) {
@@ -4189,7 +4245,9 @@ fn spawn_orchestrator(handle: AppHandle, rx: std::sync::mpsc::Receiver<HotkeyEve
                                 let local_lang = cfg.tinyasr_language.clone();
                                 let beam = cfg.tinyasr_beam;
                                 let low_cpu = cfg.tinyasr_low_cpu;
-                                let app_live = handle.clone();
+                                // Direct live typing straight into the active input box (no words inside the pill).
+                                let live_typed = Arc::new(Mutex::new(String::new()));
+                                let live_typed_worker = live_typed.clone();
                                 let live_jh = thread::Builder::new()
                                     .name("tinyasr-live-session".into())
                                     .spawn(move || {
@@ -4200,21 +4258,37 @@ fn spawn_orchestrator(handle: AppHandle, rx: std::sync::mpsc::Receiver<HotkeyEve
                                             beam,
                                             low_cpu,
                                             &vocab,
-                                            move |preview| {
-                                                emit_status(&app_live, "listening", Some(preview.to_string()));
+                                            move |stable_full| {
+                                                #[cfg(target_os = "windows")]
+                                                {
+                                                    if inject::is_alt_physically_down() {
+                                                        return;
+                                                    }
+                                                    let mut typed = live_typed_worker.lock();
+                                                    if let Err(e) = inject::replace_suffix(&typed, stable_full) {
+                                                        tracing::warn!("live input-box typing failed: {e:#}");
+                                                    } else {
+                                                        *typed = stable_full.to_string();
+                                                    }
+                                                }
+                                                #[cfg(not(target_os = "windows"))]
+                                                {
+                                                    let _ = (&live_typed_worker, stable_full);
+                                                }
                                             },
                                         )
                                     })
                                     .ok();
-                                Ok((rec, live_jh))
+                                let typed_opt = if live_jh.is_some() { Some(live_typed) } else { None };
+                                Ok((rec, live_jh, typed_opt))
                             }
                             Err(e) => Err(e),
                         }
                     } else {
-                        Recorder::start().map(|rec| (rec, None))
+                        Recorder::start().map(|rec| (rec, None, None))
                     };
                     match rec_res {
-                        Ok((rec, live_jh)) => {
+                        Ok((rec, live_jh, live_typed)) => {
                             let recorder_ready = Instant::now();
                             tracing::info!(
                                 "recording started (mode={cleanup_mode:?}, live_local={}) — config_lock+mode={}µs Recorder::start={}ms",
@@ -4229,15 +4303,14 @@ fn spawn_orchestrator(handle: AppHandle, rx: std::sync::mpsc::Receiver<HotkeyEve
                                 after_emit.duration_since(recorder_ready).as_micros(),
                                 after_emit.duration_since(press_received_at).as_millis(),
                             );
-                            let app = window_info::foreground_app();
                             let meta = PendingDictation {
                                 started_at: Instant::now(),
-                                foreground_app: app.as_ref().map(|a| a.id.clone()),
-                                foreground_app_display: app.and_then(|a| a.display),
+                                foreground_app: fg_app.as_ref().map(|a| a.id.clone()),
+                                foreground_app_display: fg_app.and_then(|a| a.display),
                                 language: cfg.language.clone(),
                                 mode: cleanup_mode,
                             };
-                            active = Some((rec, meta, live_jh));
+                            active = Some((rec, meta, live_jh, live_typed));
                         }
                         Err(e) => {
                             tracing::error!("recorder start failed: {e:#}");
@@ -4248,10 +4321,12 @@ fn spawn_orchestrator(handle: AppHandle, rx: std::sync::mpsc::Receiver<HotkeyEve
                     }
                 }
                 HotkeyEvent::DictationReleased | HotkeyEvent::PolishDictationReleased => {
-                    let Some((rec, meta, live_jh)) = active.take() else {
+                    let Some((rec, meta, live_jh, live_typed)) = active.take() else {
                         continue;
                     };
-                    let captured = rec.captured_seconds();
+                    // Capture exact dictation duration BEFORE any encoding work.
+                    let duration_ms = meta.started_at.elapsed().as_millis() as u64;
+                    let captured_secs = rec.captured_seconds();
                     let cfg_arc = handle.state::<AppState>().config.clone();
                     let mut cfg = cfg_arc.lock().clone();
                     // Honor the cleanup mode chosen at press time — the
@@ -4260,73 +4335,198 @@ fn spawn_orchestrator(handle: AppHandle, rx: std::sync::mpsc::Receiver<HotkeyEve
                     cfg.mode = meta.mode.clone();
                     let min_secs = cfg.min_recording_seconds.min(0.25);
                     let had_drops = rec.live_had_drops();
-                    let need_local_pcm = local_asr::is_local_provider(&cfg.stt_provider)
-                        && (had_drops || live_jh.is_none());
-                    if captured < min_secs {
-                        // Drop recorder via finish_with_local_pcm(false) so live_tx closes cleanly.
-                        let _ = rec.finish_with_local_pcm(false);
+                    // Instant non-blocking stop (< 1 ms): flips recording=false,
+                    // closes live_tx (EOF to TinyASR live session), pauses WASAPI,
+                    // and drains raw PCM. Heavy DSP/Opus encoding runs off-thread
+                    // so the orchestrator never stalls or queues stale presses.
+                    let captured = rec.stop();
+                    if captured_secs < min_secs {
                         drop(live_jh);
                         tracing::info!(
                             "discarding {:.2}s clip (min {:.2}s)",
-                            captured,
+                            captured_secs,
                             min_secs
                         );
                         emit_status(&handle, "idle", Some("Too short, ignored.".into()));
                         continue;
                     }
-                    let result = match rec.finish_with_local_pcm(need_local_pcm) {
-                        Ok(r) => r,
-                        Err(e) => {
-                            drop(live_jh);
-                            tracing::error!("encoding WAV failed: {e:#}");
-                            emit_status(&handle, "error", Some(format!("{e:#}")));
-                            notify(&handle, "Bulbul audio error", &format!("{e:#}"));
-                            continue;
-                        }
-                    };
-                    // Energy gate: drop near-silent clips before they reach
-                    // Whisper — otherwise it hallucinates "thank you" / "you" /
-                    // "thanks for watching" / Hindi-equivalent phrases that
-                    // can slip past the post-STT denylist.
-                    const SILENCE_PEAK_DBFS: f32 = -60.0;
-                    const SILENCE_WINDOW_RMS_DBFS: f32 = -54.0;
-                    if result.peak_dbfs < SILENCE_PEAK_DBFS
-                        || result.max_window_rms_dbfs < SILENCE_WINDOW_RMS_DBFS
-                    {
-                        drop(live_jh);
-                        tracing::info!(
-                            "discarding silent clip (peak={:.1} dBFS, rms={:.1} dBFS, max_window_rms={:.1} dBFS, {:.2}s)",
-                            result.peak_dbfs,
-                            result.rms_dbfs,
-                            result.max_window_rms_dbfs,
-                            result.seconds
-                        );
-                        emit_status(
-                            &handle,
-                            "idle",
-                            Some("Too quiet to transcribe — speak closer to the mic.".into()),
-                        );
-                        continue;
-                    }
-                    let duration_ms = meta.started_at.elapsed().as_millis() as u64;
                     emit_status(&handle, "processing", None);
+                    let use_local = local_asr::is_local_provider(&cfg.stt_provider);
                     let handle_for_task = handle.clone();
-                    let wav = result.wav;
-                    let opus = result.opus;
-                    let pcm_16k_f32 = result.pcm_16k_f32;
                     tauri::async_runtime::spawn(async move {
-                        process_pipeline(
-                            handle_for_task,
-                            cfg,
-                            wav,
-                            opus,
-                            pcm_16k_f32,
-                            live_jh,
-                            had_drops,
-                            meta,
-                            duration_ms,
-                        )
-                        .await;
+                        const SILENCE_PEAK_DBFS: f32 = -60.0;
+                        const SILENCE_WINDOW_RMS_DBFS: f32 = -54.0;
+                        let live_healthy = use_local && live_jh.is_some() && !had_drops;
+
+                        if live_healthy {
+                            let has_live_typed = live_typed
+                                .as_ref()
+                                .map(|t| !t.lock().is_empty())
+                                .unwrap_or(false);
+                            let (metrics, captured) = match tokio::task::spawn_blocking(move || {
+                                let m = captured.quick_metrics();
+                                (m, captured)
+                            })
+                            .await
+                            {
+                                Ok(pair) => pair,
+                                Err(je) => {
+                                    tracing::error!("audio metrics worker failed: {je}");
+                                    emit_status(&handle_for_task, "error", Some("Audio processing failed.".into()));
+                                    return;
+                                }
+                            };
+                            if !has_live_typed
+                                && (metrics.peak_dbfs < SILENCE_PEAK_DBFS
+                                    || metrics.max_window_rms_dbfs < SILENCE_WINDOW_RMS_DBFS)
+                            {
+                                drop(live_jh);
+                                tracing::info!(
+                                    "discarding silent clip (peak={:.1} dBFS, rms={:.1} dBFS, max_window_rms={:.1} dBFS, {:.2}s)",
+                                    metrics.peak_dbfs,
+                                    metrics.rms_dbfs,
+                                    metrics.max_window_rms_dbfs,
+                                    metrics.seconds
+                                );
+                                emit_status(
+                                    &handle_for_task,
+                                    "idle",
+                                    Some("Too quiet to transcribe — speak closer to the mic.".into()),
+                                );
+                                return;
+                            }
+
+                            // Run Opus/WAV archival encoding in parallel while
+                            // finalizing TinyASR and flushing trailing live words!
+                            let encode_task = tokio::task::spawn_blocking(move || captured.encode(true));
+                            let t_stt_start = Instant::now();
+                            let live_result = match live_jh {
+                                Some(jh) => tokio::task::spawn_blocking(move || jh.join()).await.ok(),
+                                None => None,
+                            };
+                            let mut pre_finalized_local: Option<(String, u64)> = None;
+                            match live_result {
+                                Some(Ok(Ok(t))) => {
+                                    let stt_ms = t_stt_start.elapsed().as_millis() as u64;
+                                    tracing::info!(
+                                        "tinyasr live session finalized in {}ms ({} chars)",
+                                        stt_ms,
+                                        t.chars().count()
+                                    );
+                                    #[cfg(target_os = "windows")]
+                                    if let Some(ref typed_arc) = live_typed {
+                                        if !t.is_empty() {
+                                            let mut typed = typed_arc.lock();
+                                            if *typed != t {
+                                                if let Ok(()) = inject::replace_suffix(&typed, &t) {
+                                                    *typed = t.clone();
+                                                }
+                                            }
+                                        }
+                                    }
+                                    pre_finalized_local = Some((t, stt_ms));
+                                }
+                                Some(Ok(Err(e))) => {
+                                    tracing::warn!("tinyasr live session errored ({e:#}); falling back to batch");
+                                }
+                                _ => {
+                                    tracing::warn!("tinyasr live session join failed; falling back to batch");
+                                }
+                            }
+
+                            let (wav, opus, pcm_16k_f32) = match encode_task.await {
+                                Ok(Ok(r)) => (r.wav, r.opus, r.pcm_16k_f32),
+                                Ok(Err(e)) => {
+                                    tracing::error!("encoding audio failed: {e:#}");
+                                    if pre_finalized_local.is_none() {
+                                        emit_status(&handle_for_task, "error", Some(format!("{e:#}")));
+                                        notify(&handle_for_task, "Bulbul audio error", &format!("{e:#}"));
+                                        return;
+                                    }
+                                    (Vec::new(), Vec::new(), Vec::new())
+                                }
+                                Err(je) => {
+                                    tracing::error!("encoding worker failed: {je}");
+                                    if pre_finalized_local.is_none() {
+                                        emit_status(&handle_for_task, "error", Some("Audio encoding failed.".into()));
+                                        return;
+                                    }
+                                    (Vec::new(), Vec::new(), Vec::new())
+                                }
+                            };
+
+                            process_pipeline(
+                                handle_for_task,
+                                cfg,
+                                wav,
+                                opus,
+                                pcm_16k_f32,
+                                None,
+                                live_typed,
+                                had_drops,
+                                pre_finalized_local,
+                                meta,
+                                duration_ms,
+                            )
+                            .await;
+                        } else {
+                            let need_local_pcm = use_local;
+                            let encoded = match tokio::task::spawn_blocking(move || {
+                                captured.encode_if_audible(
+                                    need_local_pcm,
+                                    SILENCE_PEAK_DBFS,
+                                    SILENCE_WINDOW_RMS_DBFS,
+                                )
+                            })
+                            .await
+                            {
+                                Ok(Ok(pair)) => pair,
+                                Ok(Err(e)) => {
+                                    drop(live_jh);
+                                    tracing::error!("encoding WAV failed: {e:#}");
+                                    emit_status(&handle_for_task, "error", Some(format!("{e:#}")));
+                                    notify(&handle_for_task, "Bulbul audio error", &format!("{e:#}"));
+                                    return;
+                                }
+                                Err(je) => {
+                                    drop(live_jh);
+                                    tracing::error!("audio encode worker failed: {je}");
+                                    emit_status(&handle_for_task, "error", Some("Audio encoding failed.".into()));
+                                    return;
+                                }
+                            };
+                            let (maybe_result, metrics) = encoded;
+                            let Some(result) = maybe_result else {
+                                drop(live_jh);
+                                tracing::info!(
+                                    "discarding silent clip (peak={:.1} dBFS, rms={:.1} dBFS, max_window_rms={:.1} dBFS, {:.2}s)",
+                                    metrics.peak_dbfs,
+                                    metrics.rms_dbfs,
+                                    metrics.max_window_rms_dbfs,
+                                    metrics.seconds
+                                );
+                                emit_status(
+                                    &handle_for_task,
+                                    "idle",
+                                    Some("Too quiet to transcribe — speak closer to the mic.".into()),
+                                );
+                                return;
+                            };
+                            process_pipeline(
+                                handle_for_task,
+                                cfg,
+                                result.wav,
+                                result.opus,
+                                result.pcm_16k_f32,
+                                live_jh,
+                                live_typed,
+                                had_drops,
+                                None,
+                                meta,
+                                duration_ms,
+                            )
+                            .await;
+                        }
                     });
                 }
                 HotkeyEvent::TransformTriggered(transform_id) => {
@@ -4784,7 +4984,9 @@ async fn process_pipeline(
     opus: Vec<u8>,
     pcm_16k_f32: Vec<f32>,
     live_jh: Option<std::thread::JoinHandle<anyhow::Result<String>>>,
+    live_typed: Option<Arc<Mutex<String>>>,
     live_had_drops: bool,
+    pre_finalized_local: Option<(String, u64)>,
     meta: PendingDictation,
     duration_ms: u64,
 ) {
@@ -4858,7 +5060,11 @@ async fn process_pipeline(
     };
 
     let t_stt_start = Instant::now();
-    let transcript = if use_local {
+    let mut pre_stt_ms: Option<u64> = None;
+    let transcript = if let Some((t, ms)) = pre_finalized_local {
+        pre_stt_ms = Some(ms);
+        t
+    } else if use_local {
         // Prefer the already-streaming live Session result when healthy; only
         // fall back to full-buffer batch decoding if chunks were dropped or
         // the live session failed/was unavailable.
@@ -4875,6 +5081,20 @@ async fn process_pipeline(
                     t_stt_start.elapsed().as_millis(),
                     t.chars().count()
                 );
+                // Immediately flush any trailing raw words into the input box
+                // BEFORE Phase 2 post-processing starts, so the user sees their
+                // complete spoken text instantly while cleanup runs.
+                #[cfg(target_os = "windows")]
+                if let Some(ref typed_arc) = live_typed {
+                    if !t.is_empty() {
+                        let mut typed = typed_arc.lock();
+                        if *typed != t {
+                            if let Ok(()) = inject::replace_suffix(&typed, &t) {
+                                *typed = t.clone();
+                            }
+                        }
+                    }
+                }
                 t
             }
             other => {
@@ -4966,7 +5186,7 @@ async fn process_pipeline(
             }
         }
     };
-    let t_stt_ms = t_stt_start.elapsed().as_millis() as u64;
+    let t_stt_ms = pre_stt_ms.unwrap_or_else(|| t_stt_start.elapsed().as_millis() as u64);
     tracing::debug!("raw transcript: {transcript} (model={model_used})");
 
     let provider_name = if use_local {
@@ -5224,27 +5444,7 @@ async fn process_pipeline(
 
     emit_status(&app, "injecting", None);
     let t_inject_start = Instant::now();
-    // Fast path: when Bulbul's own webview is the target, skip the
-    // OS Cmd+V / Ctrl+V round-trip and push the text straight into the
-    // React tree via Tauri IPC. Bypassing OS paste keeps the user's
-    // clipboard clean and dodges Mac's fragile self-paste where
-    // CGEvent Cmd+V posted to Bulbul's own WKWebView often silently
-    // no-ops.
-    //
-    // Two Bulbul destinations exist:
-    //   - "scratchpad" window: standalone editor (tray → Open
-    //     scratchpad). Fires `scratchpad-append`; its listener always
-    //     consumes.
-    //   - "main" window's inline ScratchpadView (dashboard sidebar →
-    //     Scratchpad). Fires `bulbul-focused-insert`; the inline
-    //     listener only consumes when its own textarea has document
-    //     focus, so dictating from Home/Insights is a silent no-op.
-    //
-    // Routing:
-    //   1. Standalone is focused (or Mac fallback: Bulbul foreground +
-    //      standalone visible + main NOT focused) → standalone.
-    //   2. Bulbul foreground + main visible → main.
-    //   3. Otherwise → OS-level paste (external app is the target).
+    // Compute routing only if we still need final non-live injection.
     let scratchpad_win = app.get_webview_window("scratchpad");
     let main_win = app.get_webview_window("main");
     let scratchpad_focused = scratchpad_win
@@ -5271,18 +5471,41 @@ async fn process_pipeline(
     let route_to_standalone = scratchpad_focused
         || (bulbul_foreground && scratchpad_visible && !main_focused);
     let route_to_main = !route_to_standalone && bulbul_foreground && main_visible;
-    tracing::debug!(
-        "inject routing: standalone={} main={} (sp_focused={} sp_visible={} main_focused={} main_visible={} bulbul_fg={} fg={:?})",
-        route_to_standalone,
-        route_to_main,
-        scratchpad_focused,
-        scratchpad_visible,
-        main_focused,
-        main_visible,
-        bulbul_foreground,
-        meta.foreground_app
-    );
-    if route_to_standalone {
+
+    // If we already streamed words live straight into the focused input box
+    // during recording, update the box in place (replacing only the differing
+    // suffix after post-processing/dictionary/snippets) instead of pasting a
+    // second duplicate copy.
+    let mut handled_via_live_box = false;
+    #[cfg(target_os = "windows")]
+    if let Some(ref typed_arc) = live_typed {
+        let already_typed = typed_arc.lock().clone();
+        if !already_typed.is_empty() {
+            if already_typed == final_text {
+                handled_via_live_box = true;
+            } else {
+                let replace_res = if final_text.contains('\n') {
+                    inject::send_backspaces(already_typed.chars().count())
+                        .and_then(|_| inject::inject_text(&final_text))
+                } else {
+                    inject::replace_suffix(&already_typed, &final_text)
+                };
+                match replace_res {
+                    Ok(_) => {
+                        *typed_arc.lock() = final_text.clone();
+                        handled_via_live_box = true;
+                    }
+                    Err(e) => tracing::warn!("live box final replacement failed: {e:#}"),
+                }
+            }
+        }
+    }
+    #[cfg(not(target_os = "windows"))]
+    let _ = &live_typed;
+
+    if handled_via_live_box {
+        tracing::info!("live input-box updated in place (final len={} chars)", final_text.chars().count());
+    } else if route_to_standalone {
         // Nudge the standalone forward so the user actually sees the
         // text land — otherwise a scratchpad tucked behind another
         // window silently receives the IPC and the user thinks the

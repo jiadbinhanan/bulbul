@@ -235,6 +235,19 @@ features = ["v4"]
 opt-level = 3
 codegen-units = 1
 
+# Pure-Rust Opus/Ogg/WAV encoding runs on every dictation stop. Without
+# optimization in dev builds, rusty-opus takes ~0.38s per second of audio
+# (5–10s freeze on a 15–27s clip).
+[profile.dev.package.rusty-opus]
+opt-level = 3
+codegen-units = 1
+
+[profile.dev.package.ogg]
+opt-level = 2
+
+[profile.dev.package.hound]
+opt-level = 2
+
 [profile.release]
 opt-level = 3
 lto = "thin"

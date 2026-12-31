@@ -5,8 +5,9 @@ use anyhow::{Context, Result};
 use std::thread;
 use std::time::Duration;
 use windows::Win32::UI::Input::KeyboardAndMouse::{
-    SendInput, INPUT, INPUT_0, INPUT_KEYBOARD, KEYBDINPUT, KEYBD_EVENT_FLAGS, KEYEVENTF_KEYUP,
-    VIRTUAL_KEY, VK_C, VK_CONTROL, VK_LWIN, VK_MENU, VK_RWIN, VK_SHIFT, VK_V,
+    GetAsyncKeyState, SendInput, INPUT, INPUT_0, INPUT_KEYBOARD, KEYBDINPUT, KEYBD_EVENT_FLAGS,
+    KEYEVENTF_KEYUP, KEYEVENTF_UNICODE, VIRTUAL_KEY, VK_BACK, VK_C, VK_CONTROL, VK_LWIN, VK_MENU,
+    VK_RETURN, VK_RWIN, VK_SHIFT, VK_V,
 };
 
 /// Inject text into the focused application via clipboard + Ctrl+V.
@@ -61,6 +62,120 @@ pub fn inject_text(text: &str) -> Result<()> {
 
 pub fn send_ctrl_v() -> Result<()> {
     send_ctrl_combo(VK_V)
+}
+
+/// Returns true while the user is physically holding Alt so live Unicode
+/// typing never triggers unintended `Alt+<char>` menu shortcuts.
+pub fn is_alt_physically_down() -> bool {
+    (unsafe { GetAsyncKeyState(VK_MENU.0 as i32) } as u16 & 0x8000) != 0
+}
+
+fn send_inputs_batched(events: &[INPUT]) -> Result<()> {
+    const CHUNK: usize = 64;
+    for batch in events.chunks(CHUNK) {
+        let sent = unsafe { SendInput(batch, std::mem::size_of::<INPUT>() as i32) };
+        if sent as usize != batch.len() {
+            return Err(anyhow::anyhow!(
+                "SendInput delivered {sent}/{} events",
+                batch.len()
+            ));
+        }
+    }
+    Ok(())
+}
+
+/// Types arbitrary UTF-8 text (including Bengali Unicode!) straight into the
+/// focused input box using `SendInput(KEYEVENTF_UNICODE)` without touching the
+/// clipboard or modifier keys. All events are tagged `LLKHF_INJECTED` by Windows
+/// so our keyboard hook ignores them cleanly.
+pub fn type_unicode(text: &str) -> Result<()> {
+    if text.is_empty() {
+        return Ok(());
+    }
+    let mut events = Vec::with_capacity(text.len() * 2);
+    for ch in text.chars() {
+        if ch == '\r' {
+            continue;
+        }
+        if ch == '\n' {
+            events.push(key_input(VK_RETURN, false));
+            events.push(key_input(VK_RETURN, true));
+            continue;
+        }
+        let mut buf = [0u16; 2];
+        for &u in ch.encode_utf16(&mut buf).iter() {
+            events.push(unicode_input(u, false));
+            events.push(unicode_input(u, true));
+        }
+    }
+    send_inputs_batched(&events)
+}
+
+/// Sends `count` Backspace (`VK_BACK`) keystrokes to erase trailing characters
+/// during live diff updates or final post-processing replacement.
+/// In Chromium/Electron/VS Code/Edit controls on Windows, each `VK_BACK`
+/// deletes one Unicode scalar value (`char`) for BMP scripts including Bengali.
+pub fn send_backspaces(count: usize) -> Result<()> {
+    if count == 0 {
+        return Ok(());
+    }
+    let mut events = Vec::with_capacity(count * 2);
+    for _ in 0..count {
+        events.push(key_input(VK_BACK, false));
+        events.push(key_input(VK_BACK, true));
+    }
+    send_inputs_batched(&events)
+}
+
+/// Diffs `prev` against `next` at the Unicode scalar-value boundary and updates
+/// the focused input box in place by erasing only the differing suffix and
+/// typing only the new suffix.
+pub fn replace_suffix(prev: &str, next: &str) -> Result<()> {
+    if prev == next {
+        return Ok(());
+    }
+    let mut common_chars = 0usize;
+    let mut next_byte = 0usize;
+    for (a, b) in prev.chars().zip(next.chars()) {
+        if a == b {
+            common_chars += 1;
+            next_byte += b.len_utf8();
+        } else {
+            break;
+        }
+    }
+    let erase_chars = prev.chars().count().saturating_sub(common_chars);
+    let to_type = &next[next_byte..];
+    if erase_chars > 0 {
+        send_backspaces(erase_chars)?;
+        if !to_type.is_empty() {
+            thread::sleep(Duration::from_millis(2));
+        }
+    }
+    if !to_type.is_empty() {
+        type_unicode(to_type)?;
+    }
+    Ok(())
+}
+
+fn unicode_input(code_unit: u16, key_up: bool) -> INPUT {
+    let flags = if key_up {
+        KEYEVENTF_UNICODE | KEYEVENTF_KEYUP
+    } else {
+        KEYEVENTF_UNICODE
+    };
+    INPUT {
+        r#type: INPUT_KEYBOARD,
+        Anonymous: INPUT_0 {
+            ki: KEYBDINPUT {
+                wVk: VIRTUAL_KEY(0),
+                wScan: code_unit,
+                dwFlags: flags,
+                time: 0,
+                dwExtraInfo: 0,
+            },
+        },
+    }
 }
 
 /// Simulate Ctrl+C so the OS copies the current selection into the clipboard.

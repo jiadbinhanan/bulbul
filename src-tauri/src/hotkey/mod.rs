@@ -75,8 +75,8 @@ static POLISH_TAP_ACTIVE: std::sync::atomic::AtomicBool = std::sync::atomic::Ato
 static DICTATION_PRESS_START: Mutex<Option<Instant>> = Mutex::new(None);
 static POLISH_PRESS_START: Mutex<Option<Instant>> = Mutex::new(None);
 
-/// Threshold distinguishing an intentional hold (> 350ms) from a quick tap (< 350ms).
-const HOLD_THRESHOLD_MS: u128 = 350;
+/// Threshold distinguishing an intentional hold (> 500ms) from a quick tap (< 500ms).
+const HOLD_THRESHOLD_MS: u128 = 500;
 
 /// Updates the shared "Tap to talk" flag every physical producer reads.
 pub fn set_tap_to_talk_enabled(on: bool) {
@@ -536,6 +536,8 @@ fn re_register(
     // is also a modifier chord — a fresh registration with the up-to-date
     // spec gets installed below.
     native::stop_native_watchers();
+    reset_dictation_tap_state();
+    reset_polish_tap_state();
 
     let snapshot = set.lock().clone();
 
@@ -611,8 +613,21 @@ fn re_register(
         native::spawn_modifier_chord_watcher(tx.clone(), snapshot.dictation.clone());
     }
     // Dictation, branch B: regular combo with a non-modifier key
-    // (Ctrl+Shift+Space etc.). Uses the global-shortcut plugin for press,
-    // and a platform-native release poller for the key-up edge.
+    // (Ctrl+Shift+Space, Alt+Z, etc.). On Windows, route through WH_KEYBOARD_LL
+    // directly for instant, deadlock-free start/stop (especially with Tap-to-Talk
+    // and live SendInput typing); other OSes use the global-shortcut plugin + poller.
+    else if {
+        #[cfg(target_os = "windows")]
+        {
+            native::spawn_key_combo_watcher(snapshot.dictation.clone())
+        }
+        #[cfg(not(target_os = "windows"))]
+        {
+            false
+        }
+    } {
+        // Handled by Windows WH_KEYBOARD_LL key-combo watcher above.
+    }
     else if let Some(dict_sc) = parsed_to_shortcut(&snapshot.dictation) {
         let tx_dict = tx.clone();
         let dict_parsed = snapshot.dictation.clone();
