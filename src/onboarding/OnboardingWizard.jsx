@@ -12,6 +12,7 @@ import onboardLanguage from "../assets/onboard-language.png";
 import recapAssets from "@recap-assets";
 import { applyTheme } from "../theme.js";
 import { IS_ANDROID, IS_LINUX, IS_MAC, IS_WINDOWS, META_KEY_NAME } from "../platform.js";
+import { OTHER_LANGUAGES, OTHER_LANGUAGE_CODES } from "../constants/languages.js";
 import { useInPageChordFallback } from "../inPageHotkey.js";
 import MouseButtonRecorder, { mouseButtonLabel } from "../components/MouseButtonRecorder.jsx";
 import "./onboarding.css";
@@ -443,8 +444,8 @@ function StepWelcome({ config, updateConfig, onNext, onSkipToKeyboard }) {
   const [welcomeMode, setWelcomeMode] = useState("restore");
   const [name, setName] = useState(config?.display_name || "");
 
-  // Cloud restore states
-  const [cloudUrl, setCloudUrl] = useState(config?.webdav_url || "https://dav.jiad.me");
+  // Cloud restore states (no hardcoded personal server URL)
+  const [cloudUrl, setCloudUrl] = useState(config?.webdav_url || "");
   const [cloudUsername, setCloudUsername] = useState(config?.webdav_username || "");
   const [cloudPassword, setCloudPassword] = useState(config?.webdav_password || "");
   const [cloudRemoteDir, setCloudRemoteDir] = useState(config?.webdav_remote_dir || "/DictationApp");
@@ -482,8 +483,16 @@ function StepWelcome({ config, updateConfig, onNext, onSkipToKeyboard }) {
       };
       if (backup?.groq_api_key) updated.groq_api_key = backup.groq_api_key;
       if (backup?.gemini_api_key) updated.gemini_api_key = backup.gemini_api_key;
+      if (backup?.cerebras_api_key) updated.cerebras_api_key = backup.cerebras_api_key;
+      if (backup?.cerebras_model) updated.cerebras_model = backup.cerebras_model;
       if (backup?.language) updated.language = backup.language;
-      if (backup?.phase2_mode) updated.phase2_mode = backup.phase2_mode;
+      if (backup?.stt_provider) updated.stt_provider = backup.stt_provider;
+      if (backup?.smart_hybrid_cleaner_provider) {
+        updated.smart_hybrid_cleaner_provider = backup.smart_hybrid_cleaner_provider;
+      }
+      if (backup?.active_context_mode_id) {
+        updated.active_context_mode_id = backup.active_context_mode_id;
+      }
       await updateConfig(updated);
 
       setRestoreSuccess(true);
@@ -548,7 +557,7 @@ function StepWelcome({ config, updateConfig, onNext, onSkipToKeyboard }) {
                 type="url"
                 className="onb-input"
                 style={{ width: "100%", background: "var(--field)", border: "1px solid var(--border-strong)", borderRadius: 8, padding: "10px 12px" }}
-                placeholder="https://dav.jiad.me"
+                placeholder="https://your-webdav-server.example/dav"
                 value={cloudUrl}
                 onChange={(e) => setCloudUrl(e.target.value)}
                 required
@@ -1262,36 +1271,7 @@ function StepApiKey({ config, updateConfig, onBack, onNext }) {
   );
 }
 
-// Languages exposed under "Another language" — same set as the Settings
-// dropdown minus the buckets we already surface as primary radios (English,
-// Hindi/Hinglish) and minus "auto" (its own radio). Alphabetised by display
-// label so users can scan to the one they want.
-const OTHER_LANGUAGES = [
-  { code: "ar", label: "Arabic" },
-  { code: "bn-IN", label: "Bengali - India (বাংলা - প্রমিত)" },
-  { code: "bn-IN-tech", label: "Bengali - Coding (বাংলিশ টেক)" },
-  { code: "zh", label: "Chinese" },
-  { code: "nl", label: "Dutch" },
-  { code: "fi", label: "Finnish" },
-  { code: "fr", label: "French" },
-  { code: "de", label: "German" },
-  { code: "el", label: "Greek" },
-  { code: "he", label: "Hebrew" },
-  { code: "id", label: "Indonesian" },
-  { code: "it", label: "Italian" },
-  { code: "ja", label: "Japanese" },
-  { code: "ko", label: "Korean" },
-  { code: "pl", label: "Polish" },
-  { code: "pt", label: "Portuguese" },
-  { code: "ru", label: "Russian" },
-  { code: "es", label: "Spanish" },
-  { code: "sv", label: "Swedish" },
-  { code: "th", label: "Thai" },
-  { code: "tr", label: "Turkish" },
-  { code: "uk", label: "Ukrainian" },
-  { code: "vi", label: "Vietnamese" },
-];
-const OTHER_LANGUAGE_CODES = OTHER_LANGUAGES.map((l) => l.code);
+
 
 // Map BCP-47 system locale to a wizard "bucket" so we can pre-select a
 // sensible default. Pakistani/Indian Urdu speakers also get suggested

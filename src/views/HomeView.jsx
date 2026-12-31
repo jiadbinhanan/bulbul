@@ -54,7 +54,7 @@ export default function HomeView({ displayName, onNavigate }) {
     load();
 
     const un = listen("bulbul-status", (e) => {
-      if (e.payload?.state === "done" || e.payload?.state === "idle") {
+      if (e.payload?.state === "done") {
         invoke("list_recordings_v2", { limit: RECENT_LIMIT, offset: 0 })
           .then((recs) => mounted && setRecordings(recs))
           .catch(() => {});
@@ -109,7 +109,7 @@ export default function HomeView({ displayName, onNavigate }) {
           Welcome back{displayName && displayName.trim() ? `, ${displayName.trim()}` : ""}
         </h1>
         <p className="muted small">
-          Local-first, two-phase dictation. Audio is persisted locally before upload; speech is transcribed via Gemini 3.5 and optionally refined via Phase 2 LLMs.
+          Local-first, mode-centric dictation. Transcribe offline with TinyASR (Bengali live streaming) or in the cloud via Google Gemini / Groq Whisper, with optional Phase 2 LLM formatting via Gemini, Groq, or Cerebras.
         </p>
       </header>
 
@@ -118,7 +118,7 @@ export default function HomeView({ displayName, onNavigate }) {
         title={<>Speak. Edit. <em>Move on.</em></>}
         blurb={
           IS_ANDROID
-            ? "Tap the floating bubble in any app, talk, and Bulbul types the cleaned-up text right where your cursor is."
+            ? "Switch to the Bulbul System Keyboard (or enable the optional floating bubble), speak, and get clean text right where your cursor is."
             : `Hold your hotkey anywhere on ${OS_NOUN}, talk, release. Bulbul transcribes, formats with your active Context Mode, and types right at your cursor.`
         }
         image={featureHomeImg}

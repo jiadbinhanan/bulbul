@@ -54,7 +54,7 @@ export default function HistoryView() {
     loadData();
 
     const un = listen("bulbul-status", (e) => {
-      if (e.payload?.state === "done" || e.payload?.state === "idle") {
+      if (e.payload?.state === "done") {
         loadData();
       }
     });
@@ -100,12 +100,21 @@ export default function HistoryView() {
         return false;
       }
 
-      // 2. Context Mode filter
+      // 2. Context Mode filter (matches Phase 2 try name OR direct Phase 1 recording)
       if (filterMode !== "all") {
-        const matchesMode = item.post_process_tries?.some(
-          (p) => p.mode_name?.toLowerCase() === filterMode.toLowerCase()
+        const target = filterMode.toLowerCase();
+        const hasP2 = item.post_process_tries?.some(
+          (p) => p.mode_name?.toLowerCase() === target,
         );
-        if (!matchesMode) return false;
+        const matchesDirect =
+          (!item.post_process_tries || item.post_process_tries.length === 0) &&
+          item.transcription_tries?.some(
+            (t) =>
+              t.mode?.toLowerCase() === target ||
+              (target.includes("direct") &&
+                (t.mode?.toLowerCase() === "smart" || t.mode?.toLowerCase() === "verbatim")),
+          );
+        if (!hasP2 && !matchesDirect) return false;
       }
 
       // 3. Search query filter

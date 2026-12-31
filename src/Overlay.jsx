@@ -4,36 +4,9 @@
 import { useEffect, useState } from "react";
 import { invoke } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
+import { LANGUAGES, languageShortLabel } from "./constants/languages.js";
+import { providerDisplayName } from "./hooks/useModelRegistry.js";
 import "./Overlay.css";
-
-const LANGUAGES = [
-  { code: "auto", label: "Auto-detect" },
-  { code: "en", label: "English" },
-  { code: "hi", label: "Hindi" },
-  { code: "bn-IN", label: "Bengali (বাংলা)" },
-  { code: "bn-IN-tech", label: "Bengali - Coding (বাংলিশ)" },
-  { code: "es", label: "Spanish" },
-  { code: "fr", label: "French" },
-  { code: "de", label: "German" },
-  { code: "it", label: "Italian" },
-  { code: "pt", label: "Portuguese" },
-  { code: "nl", label: "Dutch" },
-  { code: "ru", label: "Russian" },
-  { code: "ja", label: "Japanese" },
-  { code: "ko", label: "Korean" },
-  { code: "zh", label: "Chinese" },
-  { code: "ar", label: "Arabic" },
-  { code: "tr", label: "Turkish" },
-  { code: "pl", label: "Polish" },
-  { code: "uk", label: "Ukrainian" },
-  { code: "sv", label: "Swedish" },
-  { code: "fi", label: "Finnish" },
-  { code: "id", label: "Indonesian" },
-  { code: "vi", label: "Vietnamese" },
-  { code: "th", label: "Thai" },
-  { code: "he", label: "Hebrew" },
-  { code: "el", label: "Greek" },
-];
 
 const COMPACT_HEIGHT = 48;
 const DROPDOWN_HEIGHT = 260;
@@ -108,9 +81,14 @@ export default function Overlay() {
       setHovered(e.payload);
       if (e.payload) {
         try {
-          const cfg = await invoke("get_config");
+          const [cfg, modes] = await Promise.all([
+            invoke("get_config"),
+            invoke("list_context_modes"),
+          ]);
           setLang(cfg.language || "auto");
           setSttProvider(cfg.stt_provider || "cloud");
+          setActiveModeId(cfg.active_context_mode_id || 1);
+          setContextModes(modes || []);
         } catch {}
       }
     });
@@ -119,12 +97,24 @@ export default function Overlay() {
     const un5 = listen("overlay-config-changed", (e) => {
       if (typeof e.payload === "string") setSttProvider(e.payload);
     });
+    const un6 = listen("context-modes-changed", () => {
+      invoke("list_context_modes").then((m) => setContextModes(m || [])).catch(() => {});
+      invoke("get_config").then((cfg) => setActiveModeId(cfg.active_context_mode_id || 1)).catch(() => {});
+    });
+    const un7 = listen("config-changed", (e) => {
+      const p = e.payload || {};
+      if (typeof p.language === "string") setLang(p.language);
+      if (typeof p.stt_provider === "string") setSttProvider(p.stt_provider);
+      if (typeof p.active_context_mode_id === "number") setActiveModeId(p.active_context_mode_id);
+    });
     return () => {
       un1.then((f) => f());
       un2.then((f) => f());
       un3.then((f) => f());
       un4.then((f) => f());
       un5.then((f) => f());
+      un6.then((f) => f());
+      un7.then((f) => f());
     };
   }, []);
 
@@ -243,7 +233,7 @@ export default function Overlay() {
 
       {modeOpen && (
         <div className="lang-dropdown" role="listbox" style={{ width: "230px" }}>
-          <div style={{ padding: "6px 10px", fontSize: "11px", fontWeight: 600, color: "var(--text-muted)", borderBottom: "1px solid var(--border)" }}>
+          <div style={{ padding: "6px 10px", fontSize: "11px", fontWeight: 600, color: "rgba(255,255,255,0.65)", borderBottom: "1px solid rgba(255,255,255,0.12)" }}>
             Select Active AI Mode:
           </div>
           {contextModes.map((m) => (
@@ -275,28 +265,41 @@ export default function Overlay() {
           </button>
         )}
 
-        {showSatellites && (
-          <button
-            className={`sat lang-btn ${langOpen ? "open" : ""}`}
-            title={
-              sttProvider === "tinyasr"
-                ? "Engine: Offline TinyASR (bn)"
-                : sttProvider === "tinyasr_hybrid"
-                  ? "Engine: Smart Hybrid (TinyASR + LLM)"
-                  : "Change language"
-            }
-            onClick={() => {
-              setLangOpen((v) => !v);
-              setModeOpen(false);
-            }}
-          >
-            {sttProvider === "tinyasr"
-              ? "LOCAL"
-              : sttProvider === "tinyasr_hybrid"
-                ? "HYBRID"
-                : langDisplay(lang)}
-          </button>
-        )}
+        {showSatellites && (() => {
+          const modeProv = activeMode?.stt_provider && activeMode.stt_provider !== "auto"
+            ? activeMode.stt_provider
+            : sttProvider;
+          const effLang = activeMode?.language && activeMode.language !== "auto"
+            ? activeMode.language
+            : lang;
+          const badge = modeProv === "tinyasr"
+            ? "LOCAL"
+            : modeProv === "tinyasr_hybrid"
+              ? "HYBRID"
+              : modeProv === "gemini"
+                ? "GEMINI"
+                : modeProv === "groq"
+                  ? "GROQ"
+                  : languageShortLabel(effLang);
+          const isLocal = modeProv === "tinyasr" || modeProv === "tinyasr_hybrid";
+          return (
+            <button
+              className={`sat lang-btn ${langOpen ? "open" : ""}`}
+              title={`Engine: ${providerDisplayName(modeProv)} · Language: ${effLang}${isLocal ? " (switch mode for cloud languages)" : ""}`}
+              onClick={() => {
+                if (isLocal) {
+                  setModeOpen((v) => !v);
+                  setLangOpen(false);
+                } else {
+                  setLangOpen((v) => !v);
+                  setModeOpen(false);
+                }
+              }}
+            >
+              {badge}
+            </button>
+          );
+        })()}
 
         <div
           className={`pill pill-${effectiveState} ${dragging ? "drag-hint" : ""}`}
@@ -343,7 +346,7 @@ export default function Overlay() {
         {showSatellites && (
           <button
             className="sat hide-btn"
-            title="Hide pill (Settings > General > Hide tray icon to bring it back)"
+            title="Hide pill (Settings > Startup > Hide tray icon to bring it back)"
             // Same command, same config field the Settings toggle uses —
             // there's no separate "pill hidden" flag to keep in sync,
             // this just flips hide_tray directly. set_tray_visible(false)
@@ -426,8 +429,4 @@ function label(state) {
   }
 }
 
-function langDisplay(code) {
-  if (!code || code === "auto") return "ALL";
-  return code.toUpperCase();
-}
 

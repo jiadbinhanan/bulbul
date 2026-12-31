@@ -22,7 +22,7 @@ export default function DictionaryView() {
         <div>
           <h1>Dictionary & Vocabulary</h1>
           <p className="muted small">
-            Manage custom terminology sets for Gemini 3.5 Transcribe, or set up post-transcription word replacements.
+            Manage custom terminology sets for Gemini, TinyASR, and Groq Whisper, or set up post-transcription word replacements.
           </p>
         </div>
       </header>
@@ -33,7 +33,7 @@ export default function DictionaryView() {
           className={`tab-btn ${tab === "vocab" ? "active-tab" : ""}`}
           onClick={() => setTab("vocab")}
         >
-          Vocabulary Profiles (Gemini 3.5)
+          Vocabulary Profiles
         </button>
         <button
           type="button"
@@ -177,7 +177,7 @@ function VocabularyProfilesTab() {
         <div>
           <h2>Multi-Vocabulary Profiles</h2>
           <span className="muted small">
-            Active sets are passed directly into Google Gemini 3.5 Transcribe (up to 1,000 terms) so names and dev terms stay in English.
+            Active sets bias speech recognition across Google Gemini, Local TinyASR, and Groq Whisper so names and dev terms stay accurate.
           </span>
         </div>
         <button

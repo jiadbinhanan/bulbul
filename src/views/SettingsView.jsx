@@ -8,14 +8,11 @@ import { listen } from "@tauri-apps/api/event";
 import { openUrl } from "@tauri-apps/plugin-opener";
 import { applyTheme } from "../theme.js";
 import Combobox from "../components/Combobox.jsx";
+import ConfirmDialog from "../components/ConfirmDialog.jsx";
 import MouseButtonRecorder from "../components/MouseButtonRecorder.jsx";
+import { LANGUAGES } from "../constants/languages.js";
+import { useModelRegistry } from "../hooks/useModelRegistry.js";
 import { AUTOSTART_LABEL, IS_ANDROID, IS_LINUX, IS_MAC, RELAUNCH_HINT, THEME_FOLLOW_HINT } from "../platform.js";
-
-const MODES = [
-  { value: "raw", label: "Raw", hint: "Fix obvious errors only. Keeps every word." },
-  { value: "clean", label: "Clean", hint: "Remove fillers, fix punctuation. Default." },
-  { value: "polished", label: "Polished", hint: "Rewrite for clarity. Preserves intent." },
-];
 
 const THEMES = [
   { value: "dark", label: "Dark" },
@@ -42,35 +39,6 @@ const OVERLAY_POSITIONS = [
 // → raw — manages it; `chat_model` stays a config.json field with a qwen
 // default for power-user override.
 
-const LANGUAGES = [
-  { code: "auto", label: "Auto-detect (English-leaning)" },
-  { code: "en", label: "English" },
-  { code: "hi", label: "Hindi / Hinglish" },
-  { code: "bn-IN", label: "Bengali - India (বাংলা - প্রমিত)" },
-  { code: "bn-IN-tech", label: "Bengali - Coding (বাংলিশ টেক)" },
-  { code: "es", label: "Spanish" },
-  { code: "fr", label: "French" },
-  { code: "de", label: "German" },
-  { code: "it", label: "Italian" },
-  { code: "pt", label: "Portuguese" },
-  { code: "nl", label: "Dutch" },
-  { code: "ru", label: "Russian" },
-  { code: "ja", label: "Japanese" },
-  { code: "ko", label: "Korean" },
-  { code: "zh", label: "Chinese" },
-  { code: "ar", label: "Arabic" },
-  { code: "tr", label: "Turkish" },
-  { code: "pl", label: "Polish" },
-  { code: "uk", label: "Ukrainian" },
-  { code: "sv", label: "Swedish" },
-  { code: "fi", label: "Finnish" },
-  { code: "id", label: "Indonesian" },
-  { code: "vi", label: "Vietnamese" },
-  { code: "th", label: "Thai" },
-  { code: "he", label: "Hebrew" },
-  { code: "el", label: "Greek" },
-];
-
 const CATEGORIES = [
   { id: "general", label: "General" },
   { id: "account", label: "Account" },
@@ -86,7 +54,7 @@ const CATEGORIES = [
 // Android settings sections (drill-down list). Each row's hint previews what's
 // inside so the list reads as a menu, not a wall of controls.
 const M_SECTIONS = [
-  { id: "general", label: "General", hint: "Cleanup mode, language, appearance" },
+  { id: "general", label: "General", hint: "Default language, appearance, active mode link" },
   { id: "account", label: "Account", hint: "Your Groq, Gemini & Cerebras API keys" },
   { id: "local_models", label: "Local Models", hint: "On-device TinyASR Bengali & Smart Hybrid" },
   { id: "cloud", label: "Cloud Sync", hint: "WebDAV backup, storage quota & 1-click recovery" },
@@ -117,6 +85,7 @@ export default function SettingsView({
   stagedUpdate,
   installUpdate,
   installing,
+  onOpenModes,
   // Android drill-down nav is lifted to App so the hardware-back handler can
   // step through it. null = the section list; a section id = its detail.
   section: mSection = null,
@@ -287,12 +256,20 @@ export default function SettingsView({
   const hasGeminiKey = config.gemini_api_key && config.gemini_api_key.trim().length > 0;
 
   async function saveKey() {
+    const trimmed = draftKey.trim();
+    if (!trimmed) {
+      await updateConfig({ ...config, groq_api_key: "" });
+      setKeyState("valid");
+      setKeyError("");
+      return;
+    }
     setKeyState("checking");
     setKeyError("");
     try {
-      await invoke("validate_api_key", { apiKey: draftKey });
-      await updateConfig({ ...config, groq_api_key: draftKey.trim() });
+      await invoke("validate_api_key", { apiKey: trimmed });
+      await updateConfig({ ...config, groq_api_key: trimmed });
       setKeyState("valid");
+      invoke("refresh_model_registry").catch(() => {});
     } catch (e) {
       setKeyState("invalid");
       setKeyError(String(e));
@@ -300,11 +277,20 @@ export default function SettingsView({
   }
 
   async function saveGeminiKey() {
+    const trimmed = draftGeminiKey.trim();
+    if (!trimmed) {
+      await updateConfig({ ...config, gemini_api_key: "" });
+      setGeminiKeyState("valid");
+      setGeminiKeyError("");
+      return;
+    }
     setGeminiKeyState("checking");
     setGeminiKeyError("");
     try {
-      await updateConfig({ ...config, gemini_api_key: draftGeminiKey.trim() });
+      await invoke("list_gemini_models", { apiKey: trimmed });
+      await updateConfig({ ...config, gemini_api_key: trimmed });
       setGeminiKeyState("valid");
+      invoke("refresh_model_registry").catch(() => {});
     } catch (e) {
       setGeminiKeyState("invalid");
       setGeminiKeyError(String(e));
@@ -353,7 +339,7 @@ export default function SettingsView({
     const renderPane = (id) => {
       switch (id) {
         case "general":
-          return <PaneGeneral config={config} updateConfig={updateConfig} />;
+          return <PaneGeneral config={config} updateConfig={updateConfig} onOpenModes={onOpenModes} />;
         case "account":
           return (
             <PaneAccount
@@ -481,7 +467,7 @@ export default function SettingsView({
           </aside>
           <main className="settings-modal-pane" ref={paneRef}>
             {active === "general" && (
-              <PaneGeneral config={config} updateConfig={updateConfig} />
+              <PaneGeneral config={config} updateConfig={updateConfig} onOpenModes={onOpenModes} />
             )}
             {active === "account" && (
               <PaneAccount
@@ -555,36 +541,33 @@ export default function SettingsView({
 
 // ─────────────── Panes ───────────────
 
-// Combobox expects {code, label}; MODES uses {value, label} so we
-// rename inline. Cheap and avoids changing MODES, which is read by
-// other places that key on `value`.
-const MODE_OPTIONS = MODES.map((m) => ({ code: m.value, label: m.label }));
-
-function PaneGeneral({ config, updateConfig }) {
-  const activeMode = MODES.find((m) => m.value === config.mode) || MODES[1];
+function PaneGeneral({ config, updateConfig, onOpenModes }) {
   const activeTheme = config.theme || "light";
   const activePosition = config.overlay_position || "bottom-center";
   return (
     <>
-      <Row title="Cleanup mode" hint={activeMode.hint}>
-        <Combobox
-          value={config.mode || "clean"}
-          options={MODE_OPTIONS}
-          onChange={(v) => updateConfig({ ...config, mode: v })}
-          width={180}
-          ariaLabel="Cleanup mode"
-        />
+      <Row
+        title="Cleanup & formatting mode"
+        hint="Managed by your active Context Mode (single source of truth for language, STT engine, Phase 1 style, and Phase 2 LLM formatting)."
+      >
+        {onOpenModes ? (
+          <button type="button" onClick={onOpenModes}>
+            Edit Context Modes →
+          </button>
+        ) : (
+          <span className="muted small">Context Modes</span>
+        )}
       </Row>
       <Row
-        title="Language"
-        hint="Pick a specific language if you dictate in anything other than English. Auto-detect is solid for English but occasionally flips Hindi audio to Urdu script. Hindi/Hinglish handles mixed English+Hindi automatically."
+        title="Default fallback language"
+        hint="Used when a Context Mode leaves Language on Auto. For Bengali/Banglish, Local TinyASR or Gemini 3.5 Transcribe is recommended."
       >
         <Combobox
           value={config.language || "auto"}
           options={LANGUAGES}
           onChange={(v) => updateConfig({ ...config, language: v })}
-          width={220}
-          ariaLabel="Language"
+          width={240}
+          ariaLabel="Default fallback language"
         />
       </Row>
       <Row title="Appearance" hint={THEME_FOLLOW_HINT}>
@@ -651,10 +634,47 @@ function PaneAccount({
   const [cerebrasState, setCerebrasState] = useState("idle");
   const [cerebrasError, setCerebrasError] = useState("");
   const [cerebrasModels, setCerebrasModels] = useState([]);
+  const [refreshMsg, setRefreshMsg] = useState("");
+  const { refreshing, refreshRegistry } = useModelRegistry();
 
   useEffect(() => {
     setDraftCerebrasKey(config.cerebras_api_key || "");
   }, [config.cerebras_api_key]);
+
+  // Load Cerebras models automatically on mount when a key is already saved.
+  useEffect(() => {
+    const key = (config.cerebras_api_key || "").trim();
+    if (!key) return;
+    let alive = true;
+    invoke("list_cerebras_models", { apiKey: key })
+      .then((models) => {
+        if (alive && Array.isArray(models)) setCerebrasModels(models);
+      })
+      .catch(() => {});
+    return () => {
+      alive = false;
+    };
+  }, [config.cerebras_api_key]);
+
+  async function handleRefreshAllModels() {
+    setRefreshMsg("");
+    try {
+      const snap = await refreshRegistry();
+      const s = snap?.source_status || {};
+      const ok = [
+        s.gemini_live ? "Gemini" : null,
+        s.groq_live ? "Groq" : null,
+        s.cerebras_live ? "Cerebras" : null,
+      ].filter(Boolean);
+      setRefreshMsg(
+        ok.length
+          ? `Live model catalog refreshed: ${ok.join(", ")}.`
+          : "No live keys configured yet — using curated Dec 2026 catalog.",
+      );
+    } catch (e) {
+      setRefreshMsg(`Refresh failed: ${e}`);
+    }
+  }
 
   async function saveCerebrasKey() {
     const trimmed = draftCerebrasKey.trim();
@@ -708,10 +728,10 @@ function PaneAccount({
           />
           <button
             className="primary"
-            disabled={!draftKey.trim() || keyState === "checking"}
+            disabled={(!draftKey.trim() && !hasKey) || keyState === "checking"}
             onClick={saveKey}
           >
-            {keyState === "checking" ? "Checking…" : hasKey ? "Update" : "Save"}
+            {keyState === "checking" ? "Checking…" : hasKey ? (draftKey.trim() ? "Update" : "Clear") : "Save"}
           </button>
         </div>
         {keyState === "valid" && <p className="ok small">Key validated and saved.</p>}
@@ -814,6 +834,16 @@ function PaneAccount({
           </a>
         </p>
       </Row>
+
+      <Row
+        title="Live model catalog"
+        hint="Refreshes available model dropdowns across Gemini, Groq, and Cerebras using your configured keys."
+      >
+        <button type="button" disabled={refreshing} onClick={handleRefreshAllModels}>
+          {refreshing ? "Refreshing…" : "↻ Refresh All Models"}
+        </button>
+      </Row>
+      {refreshMsg && <p className="muted small" style={{ marginTop: -8 }}>{refreshMsg}</p>}
     </>
   );
 }
@@ -826,9 +856,9 @@ const STT_PROVIDERS = [
 
 const HYBRID_CLEANERS = [
   { code: "auto", label: "Auto (Best available key: Cerebras → Groq → Gemini)" },
-  { code: "groq", label: "Groq (qwen / gpt-oss fallback chain)" },
-  { code: "cerebras", label: "Cerebras (ultra-fast OpenAI-compatible)" },
-  { code: "gemini", label: "Google Gemini (gemini-3.8-flash)" },
+  { code: "groq", label: "Groq (qwen/qwen3.8-27b / gpt-oss fallback chain)" },
+  { code: "cerebras", label: "Cerebras (ultra-fast trial/paid API)" },
+  { code: "gemini", label: "Google Gemini (gemini-3.5-flash-lite · Free tier)" },
 ];
 
 const IDLE_UNLOAD_OPTIONS = [
@@ -852,6 +882,7 @@ function PaneLocalModels({ config, updateConfig }) {
   const [showImport, setShowImport] = useState(false);
   const [importFileId, setImportFileId] = useState("bn_asr");
   const [importPath, setImportPath] = useState("");
+  const [pendingDeletePack, setPendingDeletePack] = useState(null);
 
   const activeProvider = config.stt_provider || "cloud";
   const providerMeta = STT_PROVIDERS.find((p) => p.value === activeProvider) || STT_PROVIDERS[0];
@@ -921,8 +952,14 @@ function PaneLocalModels({ config, updateConfig }) {
     }
   }
 
-  async function handleDelete(packId) {
-    if (!window.confirm("Delete downloaded TinyASR Bengali model files from disk?")) return;
+  function handleDelete(packId) {
+    setPendingDeletePack(packId);
+  }
+
+  async function confirmDeletePack() {
+    const packId = pendingDeletePack;
+    setPendingDeletePack(null);
+    if (!packId) return;
     setActionErr("");
     setActionMsg("");
     try {
@@ -1045,12 +1082,14 @@ function PaneLocalModels({ config, updateConfig }) {
                 {bnPack.installed && downloadingPack !== bnPack.pack_id && (
                   <button type="button" onClick={() => handleDelete(bnPack.pack_id)}>Delete</button>
                 )}
-                <button type="button" onClick={() => setShowImport((v) => !v)}>
-                  {showImport ? "Hide import" : "Import local file"}
-                </button>
+                {!IS_ANDROID && (
+                  <button type="button" onClick={() => setShowImport((v) => !v)}>
+                    {showImport ? "Hide import" : "Import local file"}
+                  </button>
+                )}
               </div>
 
-              {showImport && (
+              {!IS_ANDROID && showImport && (
                 <div className="local-model-import">
                   <select
                     value={importFileId}
@@ -1154,6 +1193,15 @@ function PaneLocalModels({ config, updateConfig }) {
           </Row>
         </>
       )}
+      <ConfirmDialog
+        open={pendingDeletePack !== null}
+        title="Delete local model pack?"
+        message="This removes the downloaded TinyASR Bengali files from disk. You can re-download them anytime."
+        confirmLabel="Delete"
+        danger
+        onConfirm={confirmDeletePack}
+        onCancel={() => setPendingDeletePack(null)}
+      />
     </>
   );
 }
@@ -1609,6 +1657,18 @@ function PaneHotkeys({
       <p className="muted small settings-note">
         Transform shortcuts ({IS_MAC ? <><kbd>⌘1</kbd>…<kbd>⌘6</kbd></> : <><kbd>Alt+1</kbd>…<kbd>Alt+6</kbd></>}) for rewriting selected text live on the Transforms page.
       </p>
+      <ToggleRow
+        title="Tap to talk"
+        hint="Tap your hotkey once to start and tap again to stop. Holding longer than 500ms still works as hold-to-talk."
+        checked={!!config.tap_to_talk}
+        onChange={(v) => updateConfig({ ...config, tap_to_talk: v })}
+      />
+      <ToggleRow
+        title="Mouse mode"
+        hint="Use a dedicated mouse button to toggle dictation start/stop."
+        checked={!!config.mouse_mode}
+        onChange={(v) => updateConfig({ ...config, mouse_mode: v })}
+      />
       {/* `stack` for the same reason the two hotkey rows above use it: this
           control can grow a validation message under the button, and the
           side-by-side layout gives the control column `flex-shrink: 0` while
@@ -1845,16 +1905,20 @@ function PanePrivacy({ config, updateConfig }) {
         onChange={(v) => updateConfig({ ...config, telemetry_enabled: v })}
       />
 
-      {/* Informational — NOT a toggle. Bulbul can't work without sending audio
-          to Groq, so this is here to read, not to switch off. */}
       <Row
-        title="Data sent to Groq"
-        hint="To transcribe and clean up your dictation, Bulbul sends your audio and text to Groq using your own API key. Groq's docs say API data isn't retained or used for training by default — only brief troubleshooting/abuse logs (up to 30 days), which you can disable with Zero Data Retention in your Groq account. Policies can change, so always check Groq's latest privacy policy."
+        title="Local & Cloud data processing"
+        hint="Offline TinyASR runs 100% on-device with zero internet calls. Cloud modes send audio/text only to the provider you select using your own API key (Google Gemini, Groq, or Cerebras). Note: Google Gemini's free API tier may review inputs to improve Google models. Recordings & settings only sync off-device if you enable optional WebDAV sync."
         stack
       >
-        <div className="row">
+        <div className="row" style={{ gap: "8px", flexWrap: "wrap" }}>
+          <button onClick={() => openUrl("https://ai.google.dev/gemini-api/terms")}>
+            Gemini API terms →
+          </button>
           <button onClick={() => openUrl("https://groq.com/privacy-policy")}>
             Groq privacy policy →
+          </button>
+          <button onClick={() => openUrl("https://www.cerebras.ai/privacy-policy")}>
+            Cerebras privacy policy →
           </button>
         </div>
       </Row>
@@ -2053,6 +2117,12 @@ function CategoryIcon({ id }) {
       return (
         <svg {...props}>
           <path d="M21 2l-2 2m-7.61 7.61a5.5 5.5 0 1 1-7.778 7.778 5.5 5.5 0 0 1 7.777-7.777zm0 0L15.5 7.5m0 0l3 3L22 7l-3-3m-3.5 3.5L19 4" />
+        </svg>
+      );
+    case "cloud":
+      return (
+        <svg {...props}>
+          <path d="M17.5 19H9a7 7 0 1 1 6.71-9h1.79a4.5 4.5 0 1 1 0 9Z" />
         </svg>
       );
     case "local_models":

@@ -3,6 +3,16 @@
 
 import { useEffect, useState } from "react";
 import { invoke } from "@tauri-apps/api/core";
+import { listen } from "@tauri-apps/api/event";
+import ConfirmDialog from "../components/ConfirmDialog.jsx";
+import { LANGUAGES, languageShortLabel } from "../constants/languages.js";
+import {
+  defaultModelForProvider,
+  filterRegistryModels,
+  formatModelOptionLabel,
+  providerDisplayName,
+  useModelRegistry,
+} from "../hooks/useModelRegistry.js";
 import "./ContextModesView.css";
 
 const PRESET_ICONS = ["⚡", "💻", "✉️", "💬", "🌐", "📝", "🎯", "🛠️", "💡", "🤖"];
@@ -11,12 +21,40 @@ export default function ContextModesView() {
   const [modes, setModes] = useState([]);
   const [activeId, setActiveId] = useState(1);
   const [loading, setLoading] = useState(true);
-  const [editingMode, setEditingMode] = useState(null); // null = modal closed, object = modal open
+  const [editingMode, setEditingMode] = useState(null);
   const [isNew, setIsNew] = useState(false);
+  const [showPaidModels, setShowPaidModels] = useState(false);
+  const [sttRecs, setSttRecs] = useState([]);
+  const [formError, setFormError] = useState("");
+  const [pendingDeleteId, setPendingDeleteId] = useState(null);
+  const [infoMsg, setInfoMsg] = useState("");
+  const { models, refreshing, refreshRegistry } = useModelRegistry();
 
   useEffect(() => {
     loadData();
+    const un = listen("context-modes-changed", () => {
+      loadData();
+    });
+    return () => {
+      un.then((f) => f());
+    };
   }, []);
+
+  useEffect(() => {
+    if (!editingMode) return;
+    let active = true;
+    const lang = editingMode.language || "auto";
+    invoke("get_stt_recommendations", { language: lang })
+      .then((list) => {
+        if (active && Array.isArray(list)) setSttRecs(list);
+      })
+      .catch(() => {
+        if (active) setSttRecs([]);
+      });
+    return () => {
+      active = false;
+    };
+  }, [editingMode?.language, editingMode?.id]);
 
   async function loadData() {
     try {
@@ -25,7 +63,7 @@ export default function ContextModesView() {
         invoke("list_context_modes"),
         invoke("get_config"),
       ]);
-      setModes(modesList);
+      setModes(modesList || []);
       setActiveId(cfg.active_context_mode_id || 1);
     } catch (e) {
       console.error("Failed to load context modes:", e);
@@ -44,43 +82,69 @@ export default function ContextModesView() {
   }
 
   function handleCreateNew() {
+    setFormError("");
     setIsNew(true);
     setEditingMode({
       id: null,
       name: "",
       icon: "💻",
-      system_prompt: "You are a professional assistant. Transform the user's spoken thoughts into clear, well-structured text. Preserve technical identifiers and terminology.",
+      language: "auto",
+      stt_provider: "auto",
+      stt_model: "",
+      hybrid_cleanup_enabled: false,
+      system_prompt:
+        "You are a professional assistant. Transform the user's spoken thoughts into clear, well-structured text. Preserve technical identifiers and terminology.",
       default_phase1_mode: "smart",
       phase2_enabled: true,
       phase2_provider: "gemini",
-      phase2_model: "gemini-3.8-flash",
+      phase2_model: defaultModelForProvider(models, "gemini", "llm"),
       thinking_level: "low",
-      hotkey: null,
+      hotkey: "",
       sort_order: modes.length + 1,
     });
   }
 
   function handleEdit(mode) {
+    setFormError("");
     setIsNew(false);
-    setEditingMode({ ...mode });
+    setEditingMode({
+      ...mode,
+      language: mode.language || "auto",
+      stt_provider: mode.stt_provider || "auto",
+      stt_model: mode.stt_model || "",
+      hybrid_cleanup_enabled: !!mode.hybrid_cleanup_enabled,
+      default_phase1_mode: (mode.default_phase1_mode || "smart").toLowerCase(),
+      phase2_provider: mode.phase2_provider || "gemini",
+      phase2_model:
+        mode.phase2_model || defaultModelForProvider(models, mode.phase2_provider || "gemini", "llm"),
+      hotkey: mode.hotkey || "",
+    });
   }
 
   function handleDuplicate(mode) {
+    setFormError("");
     setIsNew(true);
     setEditingMode({
       ...mode,
       id: null,
       name: `${mode.name} (Copy)`,
+      language: mode.language || "auto",
+      stt_provider: mode.stt_provider || "auto",
+      stt_model: mode.stt_model || "",
+      hybrid_cleanup_enabled: !!mode.hybrid_cleanup_enabled,
+      hotkey: "",
       sort_order: modes.length + 1,
     });
   }
 
-  async function handleDelete(id) {
+  async function confirmDelete() {
+    const id = pendingDeleteId;
+    setPendingDeleteId(null);
+    if (!id) return;
     if (modes.length <= 1) {
-      alert("At least one context mode must remain.");
+      setInfoMsg("At least one context mode must remain.");
       return;
     }
-    if (!confirm("Are you sure you want to delete this context mode?")) return;
     try {
       await invoke("delete_context_mode", { id });
       if (activeId === id) {
@@ -92,13 +156,15 @@ export default function ContextModesView() {
       await loadData();
     } catch (e) {
       console.error("Failed to delete context mode:", e);
+      setInfoMsg(`Failed to delete mode: ${e}`);
     }
   }
 
   async function handleSaveModal(e) {
     e.preventDefault();
+    setFormError("");
     if (!editingMode.name.trim()) {
-      alert("Please enter a mode name.");
+      setFormError("Please enter a mode name.");
       return;
     }
 
@@ -111,19 +177,45 @@ export default function ContextModesView() {
         defaultPhase1Mode: editingMode.default_phase1_mode || "smart",
         phase2Enabled: Boolean(editingMode.phase2_enabled),
         phase2Provider: editingMode.phase2_provider || "gemini",
-        phase2Model: editingMode.phase2_model || "gemini-3.8-flash",
-        thinkingLevel: editingMode.phase2_enabled && editingMode.phase2_provider === "gemini" ? (editingMode.thinking_level || "low") : null,
-        hotkey: editingMode.hotkey || null,
+        phase2Model:
+          editingMode.phase2_model ||
+          defaultModelForProvider(models, editingMode.phase2_provider || "gemini", "llm"),
+        thinkingLevel:
+          editingMode.phase2_enabled && editingMode.phase2_provider === "gemini"
+            ? editingMode.thinking_level || "low"
+            : null,
+        hotkey: editingMode.hotkey?.trim() ? editingMode.hotkey.trim() : null,
         sortOrder: editingMode.sort_order || 0,
+        language: editingMode.language || "auto",
+        sttProvider: editingMode.stt_provider || "auto",
+        sttModel: editingMode.stt_model || "",
+        hybridCleanupEnabled: Boolean(editingMode.hybrid_cleanup_enabled),
+        appPatternsJson: editingMode.app_patterns_json || "[]",
       });
 
       setEditingMode(null);
       await loadData();
     } catch (err) {
       console.error("Failed to save context mode:", err);
-      alert(`Error saving mode: ${err}`);
+      setFormError(`Error saving mode: ${err}`);
     }
   }
+
+  const p2Provider = editingMode?.phase2_provider || "gemini";
+  const p2ModelOptions = filterRegistryModels(models, {
+    provider: p2Provider,
+    kind: "llm",
+    showPaid: showPaidModels,
+  });
+  const sttProv = editingMode?.stt_provider || "auto";
+  const sttModelOptions =
+    sttProv === "gemini" || sttProv === "groq"
+      ? filterRegistryModels(models, {
+          provider: sttProv,
+          kind: "stt",
+          showPaid: showPaidModels,
+        })
+      : [];
 
   return (
     <div className="page context-modes-page">
@@ -131,13 +223,38 @@ export default function ContextModesView() {
         <div className="header-text">
           <h1>Context Modes & AI Presets</h1>
           <p className="muted small">
-            Tailor how your speech is processed. Dictate directly in Smart Mode, or transform Bengali thoughts into high-accuracy Coding Agent prompts, polished emails, or natural chat.
+            Single source of truth for every dictation. Each mode picks its language, STT engine (Local TinyASR / Gemini / Groq), and optional Phase 2 LLM post-processing.
           </p>
         </div>
-        <button type="button" className="btn-primary new-mode-btn" onClick={handleCreateNew}>
-          + New Mode
-        </button>
+        <div style={{ display: "flex", gap: "8px", alignItems: "center" }}>
+          <button
+            type="button"
+            className="btn-action"
+            disabled={refreshing}
+            onClick={() => refreshRegistry().catch(() => {})}
+            title="Fetch latest live models from your configured API keys"
+          >
+            {refreshing ? "Refreshing…" : "↻ Refresh Models"}
+          </button>
+          <button type="button" className="btn-primary new-mode-btn" onClick={handleCreateNew}>
+            + New Mode
+          </button>
+        </div>
       </header>
+
+      {infoMsg && (
+        <div className="inline-error-banner" role="alert">
+          {infoMsg}
+          <button
+            type="button"
+            className="modal-close-btn"
+            style={{ float: "right" }}
+            onClick={() => setInfoMsg("")}
+          >
+            ✕
+          </button>
+        </div>
+      )}
 
       {loading ? (
         <div className="modes-loading">Loading context modes...</div>
@@ -145,6 +262,8 @@ export default function ContextModesView() {
         <div className="modes-grid">
           {modes.map((mode) => {
             const isActive = activeId === mode.id;
+            const mLang = mode.language && mode.language !== "auto" ? mode.language : null;
+            const mStt = mode.stt_provider && mode.stt_provider !== "auto" ? mode.stt_provider : null;
             return (
               <div key={mode.id} className={`mode-card ${isActive ? "active-mode" : ""}`}>
                 <div className="mode-card-header">
@@ -166,24 +285,33 @@ export default function ContextModesView() {
                 </div>
 
                 <div className="mode-badges-row">
+                  <span className="badge badge-lang">
+                    {mLang ? languageShortLabel(mLang) : "Auto Lang"}
+                  </span>
+                  <span className="badge badge-stt">
+                    {mStt ? providerDisplayName(mStt) : "Auto Engine"}
+                  </span>
                   <span className="badge badge-phase1">
-                    Phase 1: {mode.default_phase1_mode.toUpperCase()}
+                    P1: {(mode.default_phase1_mode || "SMART").toUpperCase()}
                   </span>
                   {mode.phase2_enabled ? (
                     <>
                       <span className="badge badge-provider">
-                        {mode.phase2_provider === "gemini" ? "Google Gemini" : "Groq"}
+                        {providerDisplayName(mode.phase2_provider)}
                       </span>
                       <span className="badge badge-model">{mode.phase2_model}</span>
                       {mode.phase2_provider === "gemini" && mode.thinking_level && (
                         <span className="badge badge-thinking">
-                          Thinking: {mode.thinking_level}
+                          Think: {mode.thinking_level}
                         </span>
                       )}
                     </>
+                  ) : mode.hybrid_cleanup_enabled || mode.stt_provider === "tinyasr_hybrid" ? (
+                    <span className="badge badge-thinking">Smart Hybrid Cleanup</span>
                   ) : (
                     <span className="badge badge-direct">Direct (Skip Phase 2)</span>
                   )}
+                  {mode.hotkey && <span className="badge badge-hotkey">{mode.hotkey}</span>}
                 </div>
 
                 <div className="mode-prompt-preview">
@@ -206,7 +334,7 @@ export default function ContextModesView() {
                     <button
                       type="button"
                       className="btn-action btn-danger-action"
-                      onClick={() => handleDelete(mode.id)}
+                      onClick={() => setPendingDeleteId(mode.id)}
                     >
                       Delete
                     </button>
@@ -218,7 +346,6 @@ export default function ContextModesView() {
         </div>
       )}
 
-      {/* Edit / Create Modal */}
       {editingMode && (
         <div className="modal-backdrop" onClick={() => setEditingMode(null)}>
           <div className="modal-content mode-edit-modal" onClick={(e) => e.stopPropagation()}>
@@ -233,6 +360,8 @@ export default function ContextModesView() {
               </button>
             </div>
 
+            {formError && <div className="inline-error-banner" role="alert">{formError}</div>}
+
             <form onSubmit={handleSaveModal}>
               <div className="form-group-row">
                 <div className="form-group flex-1">
@@ -245,136 +374,244 @@ export default function ContextModesView() {
                     placeholder="e.g. Coding Agent Prompt, Email Polish"
                   />
                 </div>
-                <div className="form-group" style={{ width: "90px" }}>
+                <div className="form-group" style={{ width: "86px" }}>
                   <label>Icon</label>
                   <select
                     value={editingMode.icon}
                     onChange={(e) => setEditingMode({ ...editingMode, icon: e.target.value })}
                   >
                     {PRESET_ICONS.map((ic) => (
-                      <option key={ic} value={ic}>
-                        {ic}
-                      </option>
+                      <option key={ic} value={ic}>{ic}</option>
                     ))}
                   </select>
                 </div>
               </div>
 
-              <div className="form-group">
-                <label>Phase 1 Transcription Mode</label>
-                <select
-                  value={editingMode.default_phase1_mode}
-                  onChange={(e) =>
-                    setEditingMode({ ...editingMode, default_phase1_mode: e.target.value })
-                  }
-                >
-                  <option value="smart">SMART Mode (Auto-punctuated, strips fillers, clean)</option>
-                  <option value="verbatim">VERBATIM Mode (Raw word-for-word transcript)</option>
-                </select>
+              {/* STAGE 1: LANGUAGE & STT ENGINE */}
+              <div className="stage-card">
+                <div className="stage-card-header">
+                  <h4 className="stage-card-title">Stage 1 · Language & Transcription</h4>
+                  <label className="paid-toggle-inline">
+                    <input
+                      type="checkbox"
+                      checked={showPaidModels}
+                      onChange={(e) => setShowPaidModels(e.target.checked)}
+                    />
+                    Show paid-tier models
+                  </label>
+                </div>
+
+                <div className="form-group-row">
+                  <div className="form-group flex-1" style={{ marginBottom: 10 }}>
+                    <label>Language</label>
+                    <select
+                      value={editingMode.language || "auto"}
+                      onChange={(e) => setEditingMode({ ...editingMode, language: e.target.value })}
+                    >
+                      {LANGUAGES.map((l) => (
+                        <option key={l.code} value={l.code}>{l.label}</option>
+                      ))}
+                    </select>
+                  </div>
+                  <div className="form-group flex-1" style={{ marginBottom: 10 }}>
+                    <label>Phase 1 Style</label>
+                    <select
+                      value={(editingMode.default_phase1_mode || "smart").toLowerCase()}
+                      onChange={(e) =>
+                        setEditingMode({ ...editingMode, default_phase1_mode: e.target.value })
+                      }
+                    >
+                      <option value="smart">SMART (Auto-punctuated, clean)</option>
+                      <option value="verbatim">VERBATIM (Raw word-for-word)</option>
+                    </select>
+                  </div>
+                </div>
+
+                <div className="form-group" style={{ marginBottom: 10 }}>
+                  <label>Speech-to-Text Engine (Smart suggestions for selected language)</label>
+                  <div className="stt-rec-list">
+                    <button
+                      type="button"
+                      className={`stt-rec-card ${sttProv === "auto" ? "selected" : ""}`}
+                      onClick={() =>
+                        setEditingMode({ ...editingMode, stt_provider: "auto", stt_model: "" })
+                      }
+                    >
+                      <div className="stt-rec-top">
+                        <span>Auto (Follow Settings)</span>
+                        <span className="pill-mini free">AUTO</span>
+                      </div>
+                      <div className="stt-rec-reason">
+                        Uses Local TinyASR if enabled globally, else picks Gemini for Bengali or Groq for English.
+                      </div>
+                    </button>
+
+                    {sttRecs.map((rec) => {
+                      const selected = sttProv === rec.provider;
+                      const badgeClass =
+                        rec.tier === "local"
+                          ? "local"
+                          : rec.status === "needs_download" || rec.status === "needs_key" || rec.status === "unsupported_pack"
+                            ? "warn"
+                            : "free";
+                      const badgeText =
+                        rec.status === "ready"
+                          ? rec.tier === "local" ? "INSTALLED" : rec.tier.toUpperCase()
+                          : rec.status === "needs_download"
+                            ? "DOWNLOAD 38MB"
+                            : rec.status === "needs_key"
+                              ? "NEEDS KEY"
+                              : "BN ONLY";
+                      return (
+                        <button
+                          key={rec.provider}
+                          type="button"
+                          className={`stt-rec-card ${selected ? "selected" : ""} ${!rec.recommended ? "dimmed" : ""}`}
+                          onClick={() =>
+                            setEditingMode({
+                              ...editingMode,
+                              stt_provider: rec.provider,
+                              stt_model: rec.provider === "tinyasr" || rec.provider === "tinyasr_hybrid" ? "" : rec.model,
+                              hybrid_cleanup_enabled: rec.provider === "tinyasr_hybrid",
+                            })
+                          }
+                        >
+                          <div className="stt-rec-top">
+                            <span>{rec.label}</span>
+                            <span className={`pill-mini ${badgeClass}`}>{badgeText}</span>
+                          </div>
+                          <div className="stt-rec-reason">{rec.reason}</div>
+                          {rec.warning && <div className="stt-rec-warn">⚠ {rec.warning}</div>}
+                        </button>
+                      );
+                    })}
+                  </div>
+                </div>
+
+                {sttModelOptions.length > 0 && (
+                  <div className="form-group" style={{ marginBottom: 0 }}>
+                    <label>STT Model Override (Optional)</label>
+                    <select
+                      value={editingMode.stt_model || ""}
+                      onChange={(e) => setEditingMode({ ...editingMode, stt_model: e.target.value })}
+                    >
+                      <option value="">Default / Automatic fallback chain</option>
+                      {sttModelOptions.map((m) => (
+                        <option key={m.id} value={m.id}>{formatModelOptionLabel(m)}</option>
+                      ))}
+                    </select>
+                  </div>
+                )}
               </div>
 
-              <div className="form-group checkbox-group">
-                <label className="checkbox-label">
+              {/* STAGE 2: OPTIONAL POST-PROCESSING */}
+              <div className="stage-card">
+                <div className="stage-card-header">
+                  <h4 className="stage-card-title">Stage 2 · Optional Post-Processing</h4>
+                </div>
+
+                <label className="checkbox-label" style={{ marginBottom: 8 }}>
                   <input
                     type="checkbox"
-                    checked={editingMode.phase2_enabled}
+                    checked={Boolean(editingMode.phase2_enabled)}
                     onChange={(e) =>
                       setEditingMode({ ...editingMode, phase2_enabled: e.target.checked })
                     }
                   />
-                  <span>Enable Phase 2 LLM Post-Processing</span>
+                  <span>Enable Phase 2 LLM Formatting / Prompt Transform</span>
                 </label>
-                <p className="muted x-small">
-                  When enabled, Phase 1 transcription is routed through an LLM to adapt formatting, grammar, or task structuring before pasting.
-                </p>
-              </div>
 
-              {editingMode.phase2_enabled && (
-                <div className="phase2-config-panel">
-                  <div className="form-group-row">
-                    <div className="form-group flex-1">
-                      <label>LLM Provider</label>
-                      <select
-                        value={editingMode.phase2_provider}
-                        onChange={(e) => {
-                          const p = e.target.value;
-                          setEditingMode({
-                            ...editingMode,
-                            phase2_provider: p,
-                            phase2_model: p === "gemini" ? "gemini-3.8-flash" : "llama-3.3-70b-versatile",
-                          });
-                        }}
-                      >
-                        <option value="gemini">Google Gemini</option>
-                        <option value="groq">Groq</option>
-                      </select>
-                    </div>
-
-                    <div className="form-group flex-1">
-                      <label>Model Tier</label>
-                      {editingMode.phase2_provider === "gemini" ? (
+                {editingMode.phase2_enabled ? (
+                  <div style={{ marginTop: 10 }}>
+                    <div className="form-group-row">
+                      <div className="form-group flex-1">
+                        <label>LLM Provider</label>
                         <select
-                          value={editingMode.phase2_model}
+                          value={p2Provider}
+                          onChange={(e) => {
+                            const p = e.target.value;
+                            setEditingMode({
+                              ...editingMode,
+                              phase2_provider: p,
+                              phase2_model: defaultModelForProvider(models, p, "llm"),
+                            });
+                          }}
+                        >
+                          <option value="gemini">Google Gemini (Free tier)</option>
+                          <option value="groq">Groq (Free tier · 10 RPM / 100 RPD)</option>
+                          <option value="cerebras">Cerebras (Trial credit / Paid)</option>
+                        </select>
+                      </div>
+
+                      <div className="form-group flex-1">
+                        <label>Model</label>
+                        <select
+                          value={editingMode.phase2_model || ""}
                           onChange={(e) =>
                             setEditingMode({ ...editingMode, phase2_model: e.target.value })
                           }
                         >
-                          <option value="gemini-3.8-flash">gemini-3.8-flash (Reasoning / Coding)</option>
-                          <option value="gemini-2.5-flash">gemini-2.5-flash (Balanced)</option>
-                          <option value="gemini-3.5-flash-lite">gemini-3.5-flash-lite (Ultra-fast)</option>
+                          {p2ModelOptions.map((m) => (
+                            <option key={m.id} value={m.id}>{formatModelOptionLabel(m)}</option>
+                          ))}
+                          {editingMode.phase2_model &&
+                            !p2ModelOptions.some((m) => m.id === editingMode.phase2_model) && (
+                              <option value={editingMode.phase2_model}>
+                                {editingMode.phase2_model} (Custom / Current)
+                              </option>
+                            )}
                         </select>
-                      ) : (
-                        <select
-                          value={editingMode.phase2_model}
-                          onChange={(e) =>
-                            setEditingMode({ ...editingMode, phase2_model: e.target.value })
-                          }
-                        >
-                          <option value="llama-3.3-70b-versatile">llama-3.3-70b-versatile</option>
-                          <option value="qwen-2.5-32b">qwen-2.5-32b</option>
-                          <option value="deepseek-r1-distill-llama-70b">deepseek-r1-distill-llama-70b</option>
-                        </select>
+                      </div>
+
+                      {p2Provider === "gemini" && (
+                        <div className="form-group" style={{ width: "130px" }}>
+                          <label>Thinking</label>
+                          <select
+                            value={editingMode.thinking_level || "low"}
+                            onChange={(e) =>
+                              setEditingMode({ ...editingMode, thinking_level: e.target.value })
+                            }
+                          >
+                            <option value="minimal">Minimal</option>
+                            <option value="low">Low (Fast)</option>
+                            <option value="medium">Medium</option>
+                            <option value="high">High</option>
+                          </select>
+                        </div>
                       )}
                     </div>
 
-                    {editingMode.phase2_provider === "gemini" && (
-                      <div className="form-group flex-1">
-                        <label>Thinking / Reasoning Level</label>
-                        <select
-                          value={editingMode.thinking_level || "low"}
-                          onChange={(e) =>
-                            setEditingMode({ ...editingMode, thinking_level: e.target.value })
-                          }
-                        >
-                          <option value="minimal">Minimal</option>
-                          <option value="low">Low (Fast)</option>
-                          <option value="medium">Medium</option>
-                          <option value="high">High (Deep reasoning)</option>
-                        </select>
-                      </div>
-                    )}
+                    <div className="form-group" style={{ marginBottom: 0 }}>
+                      <label>System / Formatting Prompt</label>
+                      <textarea
+                        rows={4}
+                        value={editingMode.system_prompt}
+                        onChange={(e) =>
+                          setEditingMode({ ...editingMode, system_prompt: e.target.value })
+                        }
+                        placeholder="Instructions guiding how the LLM cleans, formats, or converts the raw transcript..."
+                      />
+                    </div>
                   </div>
+                ) : (
+                  <p className="mode-inline-hint">
+                    Phase 2 disabled — raw Phase 1 output (plus Smart Hybrid cleanup if selected above) is inserted at maximum speed.
+                  </p>
+                )}
+              </div>
 
-                  <div className="form-group">
-                    <label>System / Formatting Prompt</label>
-                    <textarea
-                      rows={5}
-                      value={editingMode.system_prompt}
-                      onChange={(e) =>
-                        setEditingMode({ ...editingMode, system_prompt: e.target.value })
-                      }
-                      placeholder="Instructions guiding how the LLM cleans, formats, or converts the raw transcript..."
-                    />
-                  </div>
-                </div>
-              )}
+              <div className="form-group" style={{ marginBottom: 4 }}>
+                <label>Optional Mode Hotkey (e.g. Alt+Shift+1)</label>
+                <input
+                  type="text"
+                  value={editingMode.hotkey || ""}
+                  onChange={(e) => setEditingMode({ ...editingMode, hotkey: e.target.value })}
+                  placeholder="Leave blank to use global hotkey"
+                />
+              </div>
 
               <div className="modal-actions">
-                <button
-                  type="button"
-                  className="btn-action"
-                  onClick={() => setEditingMode(null)}
-                >
+                <button type="button" className="btn-action" onClick={() => setEditingMode(null)}>
                   Cancel
                 </button>
                 <button type="submit" className="btn-primary">
@@ -385,6 +622,16 @@ export default function ContextModesView() {
           </div>
         </div>
       )}
+
+      <ConfirmDialog
+        open={pendingDeleteId !== null}
+        title="Delete context mode?"
+        message="This removes the preset from your list. Recordings created with it remain safe in History."
+        confirmLabel="Delete"
+        danger
+        onConfirm={confirmDelete}
+        onCancel={() => setPendingDeleteId(null)}
+      />
     </div>
   );
 }

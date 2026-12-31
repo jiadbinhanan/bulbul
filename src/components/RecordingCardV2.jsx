@@ -1,8 +1,15 @@
 // SPDX-License-Identifier: GPL-3.0-only
 // Copyright (c) 2026 Romanch Roshan Singh & Bulbul contributors
 
-import { useRef, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { invoke } from "@tauri-apps/api/core";
+import { LANGUAGES } from "../constants/languages.js";
+import {
+  defaultModelForProvider,
+  filterRegistryModels,
+  formatModelOptionLabel,
+  useModelRegistry,
+} from "../hooks/useModelRegistry.js";
 import "../views/HomeHistoryV2.css";
 
 export function formatSecs(s) {
@@ -402,13 +409,40 @@ export default function RecordingCardV2({
 }
 
 export function RerunTranscribeModal({ rec, onClose, onSuccess }) {
+  const { models } = useModelRegistry();
   const [provider, setProvider] = useState("gemini");
   const [model, setModel] = useState("gemini-auto-fallback");
+  const [language, setLanguage] = useState("bn-IN");
   const [mode, setMode] = useState("smart");
+  const [useActiveVocab, setUseActiveVocab] = useState(true);
+  const [activeVocabTerms, setActiveVocabTerms] = useState([]);
+  const [showPaidModels, setShowPaidModels] = useState(false);
+  const [errorMsg, setErrorMsg] = useState("");
   const [loading, setLoading] = useState(false);
+
+  useEffect(() => {
+    invoke("list_vocabulary_profiles")
+      .then((profiles) => {
+        const terms = [];
+        for (const p of profiles || []) {
+          if (!p.is_active) continue;
+          for (const t of p.terms || []) {
+            if (t && !terms.includes(t)) terms.push(t);
+          }
+        }
+        setActiveVocabTerms(terms);
+      })
+      .catch(() => {});
+  }, []);
+
+  const modelOptions =
+    provider === "tinyasr"
+      ? []
+      : filterRegistryModels(models, { provider, kind: "stt", showPaid: showPaidModels });
 
   async function handleRerun(e) {
     e.preventDefault();
+    setErrorMsg("");
     try {
       setLoading(true);
       const res = await invoke("rerun_transcription", {
@@ -416,74 +450,91 @@ export function RerunTranscribeModal({ rec, onClose, onSuccess }) {
         provider,
         model,
         mode,
-        customVocabulary: [],
+        language,
+        customVocabulary: useActiveVocab ? activeVocabTerms : [],
       });
       onSuccess(res);
     } catch (err) {
       console.error("Rerun transcription error:", err);
-      alert(`Transcription failed: ${err}`);
+      setErrorMsg(String(err));
       setLoading(false);
     }
   }
 
   return (
     <div className="modal-backdrop" onClick={onClose}>
-      <div className="modal-content" onClick={(e) => e.stopPropagation()} style={{ maxWidth: "480px" }}>
+      <div className="modal-content" onClick={(e) => e.stopPropagation()} style={{ maxWidth: "500px" }}>
         <div className="modal-header">
           <h2>Re-Transcribe Audio</h2>
           <button type="button" className="modal-close-btn" onClick={onClose}>✕</button>
         </div>
+        {errorMsg && <div className="inline-error-banner" role="alert">{errorMsg}</div>}
         <form onSubmit={handleRerun}>
-          <div className="form-group">
-            <label>Transcription Provider</label>
-            <select
-              value={provider}
-              onChange={(e) => {
-                const p = e.target.value;
-                setProvider(p);
-                setModel(p === "gemini" ? "gemini-auto-fallback" : "whisper-large-v3");
-              }}
-            >
-              <option value="gemini">Google Gemini (Bengali & Banglish Speech-to-Text)</option>
-              <option value="groq">Groq Whisper (English)</option>
-            </select>
+          <div className="form-group-row">
+            <div className="form-group flex-1">
+              <label>Transcription Provider</label>
+              <select
+                value={provider}
+                onChange={(e) => {
+                  const p = e.target.value;
+                  setProvider(p);
+                  if (p === "gemini") {
+                    setModel("gemini-auto-fallback");
+                  } else if (p === "tinyasr") {
+                    setModel("tinyasr:bn");
+                    setLanguage("bn-IN");
+                  } else {
+                    setModel(defaultModelForProvider(models, "groq", "stt"));
+                  }
+                }}
+              >
+                <option value="gemini">Google Gemini (Bengali & Multilingual)</option>
+                <option value="groq">Groq Whisper (English / Multilingual)</option>
+                <option value="tinyasr">Local TinyASR (Offline Bengali · WAV only)</option>
+              </select>
+            </div>
+            <div className="form-group" style={{ width: "170px" }}>
+              <label>Language</label>
+              <select value={language} onChange={(e) => setLanguage(e.target.value)}>
+                {LANGUAGES.map((l) => (
+                  <option key={l.code} value={l.code}>{l.label}</option>
+                ))}
+              </select>
+            </div>
           </div>
 
           <div className="form-group">
-            <label>Select Model</label>
+            <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", marginBottom: 6 }}>
+              <label style={{ margin: 0 }}>Select Model</label>
+              {provider === "gemini" && (
+                <label className="paid-toggle-inline" style={{ margin: 0 }}>
+                  <input
+                    type="checkbox"
+                    checked={showPaidModels}
+                    onChange={(e) => setShowPaidModels(e.target.checked)}
+                  />
+                  Show paid-tier models
+                </label>
+              )}
+            </div>
             {provider === "gemini" ? (
               <select value={model} onChange={(e) => setModel(e.target.value)}>
                 <option value="gemini-auto-fallback">
-                  ✨ Auto Fallback (3.5-transcribe → 3.8-flash → 3.6-flash → 3.5-flash → 3.5-flash-lite)
+                  ✨ Auto Fallback (3.5-transcribe → 4-hydrogen → 3.8-flash → 3.5-flash-lite)
                 </option>
-                <option value="gemini-3.5-transcribe">
-                  gemini-3.5-transcribe (Native ASR Smart Mode)
-                </option>
-                <option value="gemini-3.8-flash">
-                  gemini-3.8-flash (High-speed Multimodal Audio)
-                </option>
-                <option value="gemini-3.6-flash">
-                  gemini-3.6-flash (Multimodal Audio)
-                </option>
-                <option value="gemini-3.5-flash">
-                  gemini-3.5-flash (Multimodal Audio)
-                </option>
-                <option value="gemini-3.5-flash-lite">
-                  gemini-3.5-flash-lite (Lightweight Audio)
-                </option>
-                <option value="gemini-2.5-flash">
-                  gemini-2.5-flash (Stable Audio)
-                </option>
+                {modelOptions.map((m) => (
+                  <option key={m.id} value={m.id}>{formatModelOptionLabel(m)}</option>
+                ))}
+              </select>
+            ) : provider === "groq" ? (
+              <select value={model} onChange={(e) => setModel(e.target.value)}>
+                {modelOptions.map((m) => (
+                  <option key={m.id} value={m.id}>{formatModelOptionLabel(m)}</option>
+                ))}
               </select>
             ) : (
-              <select value={model} onChange={(e) => setModel(e.target.value)}>
-                <option value="whisper-large-v3">whisper-large-v3</option>
-                <option value="whisper-large-v3-turbo">whisper-large-v3-turbo</option>
-              </select>
-            )}
-            {provider === "gemini" && model !== "gemini-3.5-transcribe" && model !== "gemini-auto-fallback" && (
-              <div style={{ fontSize: "11px", color: "var(--text-muted)", marginTop: "4px" }}>
-                ℹ️ Multimodal models transcribe audio + apply smart dictation formatting in a single API pass.
+              <div style={{ fontSize: "12px", color: "var(--text-muted)" }}>
+                Uses installed local <code>bn.tzf</code> pack. (Opus re-decode support coming soon; works immediately for WAV files.)
               </div>
             )}
           </div>
@@ -494,6 +545,17 @@ export function RerunTranscribeModal({ rec, onClose, onSuccess }) {
               <option value="smart">SMART Mode (Punctuation, Disfluency removal)</option>
               <option value="verbatim">VERBATIM Mode (Raw word-for-word)</option>
             </select>
+          </div>
+
+          <div className="form-group" style={{ marginBottom: 8 }}>
+            <label className="checkbox-label">
+              <input
+                type="checkbox"
+                checked={useActiveVocab}
+                onChange={(e) => setUseActiveVocab(e.target.checked)}
+              />
+              <span>Include active Vocabulary Profiles ({activeVocabTerms.length} terms)</span>
+            </label>
           </div>
 
           <div className="modal-actions">
@@ -509,26 +571,44 @@ export function RerunTranscribeModal({ rec, onClose, onSuccess }) {
 }
 
 export function RerunPostProcessModal({ rec, transTry, modes, onClose, onSuccess }) {
-  const [selectedModeId, setSelectedModeId] = useState(modes[0]?.id || null);
-  const [provider, setProvider] = useState("gemini");
-  const [model, setModel] = useState("gemini-3.8-flash");
-  const [thinkingLevel, setThinkingLevel] = useState("low");
-  const [prompt, setPrompt] = useState(modes[0]?.system_prompt || "");
+  const { models } = useModelRegistry();
+  const initialMode = modes?.[0] || null;
+  const initProvider = (initialMode?.phase2_provider || "gemini").toLowerCase();
+  const initModel =
+    initialMode?.phase2_model || defaultModelForProvider(models, initProvider, "llm");
+
+  const [selectedModeId, setSelectedModeId] = useState(initialMode?.id ?? "");
+  const [provider, setProvider] = useState(initProvider);
+  const [model, setModel] = useState(initModel);
+  const [customModel, setCustomModel] = useState(false);
+  const [thinkingLevel, setThinkingLevel] = useState(initialMode?.thinking_level || "low");
+  const [prompt, setPrompt] = useState(initialMode?.system_prompt || "");
+  const [showPaidModels, setShowPaidModels] = useState(false);
+  const [errorMsg, setErrorMsg] = useState("");
   const [loading, setLoading] = useState(false);
+
+  const modelOptions = filterRegistryModels(models, {
+    provider,
+    kind: "llm",
+    showPaid: showPaidModels,
+  });
 
   function handleModeChange(id) {
     setSelectedModeId(id);
     const m = modes.find((item) => item.id === parseInt(id, 10));
     if (m) {
-      setProvider(m.phase2_provider);
-      setModel(m.phase2_model);
+      const nextProv = (m.phase2_provider || "gemini").toLowerCase();
+      setProvider(nextProv);
+      setModel(m.phase2_model || defaultModelForProvider(models, nextProv, "llm"));
+      setCustomModel(false);
       setThinkingLevel(m.thinking_level || "low");
-      setPrompt(m.system_prompt);
+      setPrompt(m.system_prompt || "");
     }
   }
 
   async function handleRerun(e) {
     e.preventDefault();
+    setErrorMsg("");
     try {
       setLoading(true);
       const chosenMode = modes.find((m) => m.id === parseInt(selectedModeId, 10));
@@ -537,30 +617,31 @@ export function RerunPostProcessModal({ rec, transTry, modes, onClose, onSuccess
         transcriptionTryId: transTry.id,
         modeName: chosenMode ? chosenMode.name : "Custom",
         provider,
-        model,
+        model: model.trim() || defaultModelForProvider(models, provider, "llm"),
         thinkingLevel: provider === "gemini" ? thinkingLevel : null,
         prompt,
       });
       onSuccess(res);
     } catch (err) {
       console.error("Rerun post-processing error:", err);
-      alert(`Post-processing failed: ${err}`);
+      setErrorMsg(String(err));
       setLoading(false);
     }
   }
 
   return (
     <div className="modal-backdrop" onClick={onClose}>
-      <div className="modal-content" onClick={(e) => e.stopPropagation()} style={{ maxWidth: "520px" }}>
+      <div className="modal-content" onClick={(e) => e.stopPropagation()} style={{ maxWidth: "540px" }}>
         <div className="modal-header">
           <h2>Re-Run Phase 2 LLM Post-Processing</h2>
           <button type="button" className="modal-close-btn" onClick={onClose}>✕</button>
         </div>
+        {errorMsg && <div className="inline-error-banner" role="alert">{errorMsg}</div>}
         <form onSubmit={handleRerun}>
           <div className="form-group">
             <label>Choose Context Preset</label>
             <select
-              value={selectedModeId || ""}
+              value={selectedModeId}
               onChange={(e) => handleModeChange(e.target.value)}
             >
               {modes.map((m) => (
@@ -572,29 +653,77 @@ export function RerunPostProcessModal({ rec, transTry, modes, onClose, onSuccess
           </div>
 
           <div className="form-group-row">
-            <div className="form-group flex-1">
+            <div className="form-group" style={{ width: "165px" }}>
               <label>Provider</label>
               <select
                 value={provider}
                 onChange={(e) => {
                   const p = e.target.value;
                   setProvider(p);
-                  setModel(p === "gemini" ? "gemini-3.8-flash" : "llama-3.3-70b-versatile");
+                  setCustomModel(false);
+                  setModel(defaultModelForProvider(models, p, "llm"));
                 }}
               >
                 <option value="gemini">Google Gemini</option>
                 <option value="groq">Groq</option>
+                <option value="cerebras">Cerebras</option>
               </select>
             </div>
             <div className="form-group flex-1">
-              <label>Model</label>
-              <input
-                type="text"
-                value={model}
-                onChange={(e) => setModel(e.target.value)}
-              />
+              <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", marginBottom: 6 }}>
+                <label style={{ margin: 0 }}>Model</label>
+                {provider === "gemini" && (
+                  <label className="paid-toggle-inline" style={{ margin: 0 }}>
+                    <input
+                      type="checkbox"
+                      checked={showPaidModels}
+                      onChange={(e) => setShowPaidModels(e.target.checked)}
+                    />
+                    Show paid
+                  </label>
+                )}
+              </div>
+              {customModel ? (
+                <input
+                  type="text"
+                  value={model}
+                  onChange={(e) => setModel(e.target.value)}
+                  placeholder="Enter exact model ID…"
+                />
+              ) : (
+                <select
+                  value={model}
+                  onChange={(e) => {
+                    if (e.target.value === "__custom__") {
+                      setCustomModel(true);
+                    } else {
+                      setModel(e.target.value);
+                    }
+                  }}
+                >
+                  {modelOptions.map((m) => (
+                    <option key={m.id} value={m.id}>{formatModelOptionLabel(m)}</option>
+                  ))}
+                  {model && !modelOptions.some((m) => m.id === model) && (
+                    <option value={model}>{model} (Current)</option>
+                  )}
+                  <option value="__custom__">Custom model ID…</option>
+                </select>
+              )}
             </div>
           </div>
+
+          {provider === "gemini" && (
+            <div className="form-group" style={{ maxWidth: "180px" }}>
+              <label>Thinking Level</label>
+              <select value={thinkingLevel} onChange={(e) => setThinkingLevel(e.target.value)}>
+                <option value="minimal">Minimal (Fastest)</option>
+                <option value="low">Low</option>
+                <option value="medium">Medium</option>
+                <option value="high">High (Deep reasoning)</option>
+              </select>
+            </div>
+          )}
 
           <div className="form-group">
             <label>Prompt Instruction</label>

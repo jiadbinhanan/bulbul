@@ -218,11 +218,15 @@ function App() {
         setMacAccessibilityTrusted(true);
       }
       if (!cfg.privacy_acknowledged) setShowPrivacy(true);
-      // Only nudge to Settings for a returning user missing a key — during
-      // first-run the onboarding wizard collects the key, so don't also pop
-      // Settings open the moment onboarding finishes.
-      if (cfg.onboarding_completed && !cfg.has_api_key && !cfg.groq_api_key)
+      // Only nudge to Settings for a returning user with no usable STT engine:
+      // offline TinyASR needs zero API keys, and Bengali cloud users only need Gemini.
+      const isLocalStt =
+        cfg.stt_provider === "tinyasr" || cfg.stt_provider === "tinyasr_hybrid";
+      const hasAnyKey =
+        !!(cfg.has_api_key || cfg.groq_api_key?.trim() || cfg.gemini_api_key?.trim());
+      if (cfg.onboarding_completed && !isLocalStt && !hasAnyKey) {
         setSettingsOpen(true);
+      }
     });
     invoke("get_autostart").then(setAutostart).catch(() => {});
     // Dragging the overlay pill (or the Settings picker, from another
@@ -240,6 +244,21 @@ function App() {
     // overwrote it back from a stale snapshot.
     const unHideTray = listen("hide-tray-changed", (e) => {
       setConfig((prev) => (prev ? { ...prev, hide_tray: e.payload } : prev));
+    });
+    const unCfgChanged = listen("config-changed", (e) => {
+      const p = e.payload || {};
+      setConfig((prev) => {
+        if (!prev) return prev;
+        return {
+          ...prev,
+          ...(typeof p.language === "string" ? { language: p.language } : {}),
+          ...(typeof p.stt_provider === "string" ? { stt_provider: p.stt_provider } : {}),
+          ...(typeof p.active_context_mode_id === "number"
+            ? { active_context_mode_id: p.active_context_mode_id }
+            : {}),
+          ...(typeof p.hide_tray === "boolean" ? { hide_tray: p.hide_tray } : {}),
+        };
+      });
     });
     // Mode-B auto-update (desktop only): the Rust watcher emits this event
     // after it downloads a new installer. If the user reopens the app
@@ -266,6 +285,7 @@ function App() {
       unStaged.then((f) => f());
       unOverlayPos.then((f) => f());
       unHideTray.then((f) => f());
+      unCfgChanged.then((f) => f());
       window.removeEventListener("keydown", onKey);
     };
   }, []);
@@ -720,6 +740,10 @@ function App() {
       stagedUpdate={stagedUpdate}
       installUpdate={installUpdate}
       installing={installing}
+      onOpenModes={() => {
+        setSettingsOpen(false);
+        setSection("modes");
+      }}
     />
     <TooltipProvider />
     </>
@@ -839,18 +863,18 @@ function PrivacyModal({ onAck }) {
       <div className="modal">
         <h2>Before you start</h2>
         <p>
-          Bulbul sends your spoken audio to <strong>Groq's servers</strong> for
-          transcription and cleanup, using <em>your</em> API key. Your transcripts,
-          audio, dictionary, and notes never leave your machine for any other purpose.
+          Depending on the engine you choose, Bulbul either transcribes{" "}
+          <strong>100% locally on your device</strong> (TinyASR — zero internet,
+          zero API calls) or sends audio/text using <em>your own</em> API key to{" "}
+          <strong>Google Gemini</strong>, <strong>Groq</strong>, or{" "}
+          <strong>Cerebras</strong>. Your recordings, dictionary, and notes stay
+          local unless you enable optional WebDAV sync.
         </p>
         <p className="muted small">
-          Anonymous usage stats (counts, durations, error categories) are on by default
-          so I can see what works and what breaks. They never include your transcripts,
-          audio, or which app you're typing into. Flip them off in Settings → Privacy
-          if you'd rather not share.
-        </p>
-        <p className="muted">
-          Make sure you trust Groq's privacy policy before dictating sensitive content.
+          Note: Google Gemini&apos;s free API tier may review inputs to improve
+          Google models. Anonymous usage stats (counts, durations, error
+          categories — never transcripts, audio, or app names) can be turned off
+          anytime in Settings → Privacy.
         </p>
         <button className="primary" onClick={onAck}>Got it</button>
       </div>

@@ -360,3 +360,34 @@
   - `PROGRESS.md`
 - **Deviations from the prompt:** Kept backward-compatible `save_context_mode` optional args so the untouched frontend continues compiling cleanly until `Phase 7(f)`. Note: pure-Rust Ogg Opus decode for `rerun_transcription` with `tinyasr` remains scoped for optional `Phase 7(h)`.
 - **Ready for next phase?** Yes — ready for `Phase 7(f)` (Unified Frontend Overhaul: Context Modes Studio, History Rerun Modals, Settings cleanup, Overlay sync, Onboarding cleanup).
+
+## Phase 7(f) — Unified Mode-Centric Frontend Overhaul
+- **Status:** PASS
+- **Commands run:**
+  - `npm run build`
+  - `cargo build --manifest-path "D:\Software Projects\Bulbul\src-tauri\Cargo.toml" --offline --features custom-protocol`
+- **Key output:**
+  - Added `src/constants/languages.js` (single source of truth for all 26 language entries, eliminating 3 duplicated arrays in `Overlay.jsx`, `SettingsView.jsx`, and `OnboardingWizard.jsx`).
+  - Added `src/hooks/useModelRegistry.js` (`useModelRegistry()`, `model-registry-updated` listener, curated Dec 2026 fallback catalog, `FREE`/`TRIAL`/`PAID`/`LOCAL` badges, `filterRegistryModels` hiding paid-only `gemini-4-neon` / `gemini-4-carbon` behind toggle).
+  - Overhauled `src/views/ContextModesView.jsx` & `ContextModesView.css`: 2-stage Studio modal (**Stage 1:** Language + live `get_stt_recommendations` cards showing Installed / Download 38MB / Needs Key / Bengali warning + optional STT model override + Phase 1 mode; **Stage 2:** optional Phase 2 LLM with Gemini / Groq / Cerebras + dynamic Model Registry dropdown + `"Show paid-tier models"` toggle + Thinking Level + Prompt editor + editable Mode Hotkey); fixed card provider badge (`providerDisplayName`); replaced `alert`/`confirm` with `<ConfirmDialog>` + inline error banner; listens to `context-modes-changed`.
+  - Overhauled `src/components/RecordingCardV2.jsx`:
+    - `RerunTranscribeModal`: Gemini / Groq / Local TinyASR (WAV note), language picker, `"Show paid-tier models"` toggle, dynamic Model Registry dropdowns, `"Include active Vocabulary Profiles"` toggle (real active terms instead of `[]`), inline error banner.
+    - `RerunPostProcessModal`: fixed `modes[0]` initialization bug, added `cerebras` provider, replaced free-text `<input>` with dynamic Model Registry dropdown (+ `"Show paid"` toggle + `"Custom model ID..."` fallback), added Gemini `Thinking Level` picker, inline error banner.
+  - Cleaned up `src/views/SettingsView.jsx`: removed global `Cleanup Mode` (now owned solely by Active Context Mode, replaced with `"Edit Context Modes ->"` link), added Gemini key live validation (`list_gemini_models`), clearable Groq key, Cerebras models loaded on mount, `"↻ Refresh All Models"` button, updated `HYBRID_CLEANERS` Gemini label to `gemini-3.5-flash-lite`, added `tap_to_talk` & `mouse_mode` toggles in `PaneHotkeys`, updated `PanePrivacy` to cover TinyASR / Gemini (free-tier notice) / Groq / Cerebras / WebDAV, replaced `window.confirm` with `<ConfirmDialog>` and hid raw desktop file-path import on Android in `PaneLocalModels`, added missing `case "cloud":` icon.
+  - Upgraded `src/Overlay.jsx`: shared `LANGUAGES`, live refresh on `overlay-hover` / `context-modes-changed` / `config-changed`, accurate engine badge (`LOCAL` / `HYBRID` / `GEMINI` / `GROQ`), prevented clicking local badge from editing cloud language, fixed tooltip path (`Settings > Startup`), replaced undefined CSS vars.
+  - Updated `src/App.jsx`, `src/onboarding/OnboardingWizard.jsx`, `src/views/HomeView.jsx`, `src/views/HistoryView.jsx`, `src/views/DictionaryView.jsx`: stopped auto-opening Settings when using offline TinyASR or Gemini-only; synced `config-changed`; updated `PrivacyModal`; removed hardcoded `dav.jiad.me` URL and placeholder from `OnboardingWizard.jsx` and preserved Cerebras/TinyASR keys on WebDAV restore; stopped noisy `"idle"` reloads in `HomeView`/`HistoryView`; enabled direct-mode filtering in `HistoryView`; updated stale `"Gemini 3.5"` / `"floating bubble"` copy.
+  - Verified zero remaining occurrences of `llama-3.3`, `gemini-2.5`, `qwen-2.5-32b`, `deepseek-r1`, or `dav.jiad.me` anywhere in `src/`.
+  - **Verification:** `npm run build` (`1.99s`, **0 warnings, 0 errors**); `bulbul.exe` built cleanly (`31.23s`, **0 errors**).
+- **Files created or changed:**
+  - `src/constants/languages.js` (new)
+  - `src/hooks/useModelRegistry.js` (new)
+  - `src/views/ContextModesView.jsx`, `src/views/ContextModesView.css`
+  - `src/components/RecordingCardV2.jsx`
+  - `src/views/SettingsView.jsx`
+  - `src/Overlay.jsx`
+  - `src/App.jsx`
+  - `src/onboarding/OnboardingWizard.jsx`
+  - `src/views/HomeView.jsx`, `src/views/HistoryView.jsx`, `src/views/DictionaryView.jsx`
+  - `PROGRESS.md`
+- **Deviations from the prompt:** Caught and removed an accidental duplicate `case "cloud":` SVG insertion inside Android's `renderPane` in `SettingsView.jsx` before final build.
+- **Ready for next phase?** Yes — ready for `Phase 7(g)` (Android Full Parity: SQLite split-brain elimination, stale Kotlin model cleanup, instant stop + parallel Opus encode, silence/min-duration gate, `prewarm`/`unload_if_idle`, post-STT dictionary/snippets, and TinyASR live streaming via `InputConnection.setComposingText()`).
