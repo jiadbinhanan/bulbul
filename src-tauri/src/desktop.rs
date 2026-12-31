@@ -74,7 +74,7 @@ const OVERLAY_V_HEIGHT: f64 = 300.0;
 // This is the same public updater key embedded in tauri.conf.json. Keeping
 // it here lets a cached package be verified again before an installation
 // after a shutdown, rather than trusting application-cache contents.
-const UPDATER_PUBLIC_KEY_B64: &str = "dW50cnVzdGVkIGNvbW1lbnQ6IG1pbmlzaWduIHB1YmxpYyBrZXk6IDRCMEQ1M0FFRUNEQkJEQ0IKUldUTHZkdnNybE1OUzRMUXZzS08wM1Q4a0YrNWpaMXM3S2l5VTRsS1ptWVBjZDArMXF4bTJnS3QK";
+const UPDATER_PUBLIC_KEY_B64: &str = "dW50cnVzdGVkIGNvbW1lbnQ6IG1pbmlzaWduIHB1YmxpYyBrZXk6IDQxQjhCRUE1ODI1MzZDNjUKUldSbGJGT0NwYjY0UWFybnFWb05YWmUvTEVPaHhWNll5S1g0RU9pR2Z6TXNuUG5naDAwUEpiLzEK";
 
 pub struct AppState {
     config: Arc<Mutex<Config>>,

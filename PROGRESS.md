@@ -417,3 +417,20 @@
   - `PROGRESS.md`
 - **Deviations from the prompt:** Inserted CI/CD in-place upgrade hardening before Android feature parity per user's immediate request; kept existing `pubkey` / `UPDATER_PUBLIC_KEY_B64` untouched until user generates their own fork minisign keypair and sets repository secrets.
 - **Ready for next phase?** Yes — ready for `Phase 7(h)` (Android Full Parity: SQLite split-brain elimination, stale Kotlin model cleanup, instant stop + parallel Opus encode, silence gate, `prewarm`/`unload_if_idle`, post-STT dictionary/snippets, and TinyASR live streaming via `InputConnection.setComposingText()`).
+
+## Phase 7(h) — Fork Updater Minisign Public Key Rotation
+- **Status:** PASS
+- **Commands run:**
+  - `node -e "JSON.parse(require('fs').readFileSync('D:/Software Projects/Bulbul/src-tauri/tauri.conf.json','utf8')); console.log('tauri.conf.json OK')"`
+  - `cargo test --manifest-path "D:\Software Projects\Bulbul\src-tauri\Cargo.toml" --offline --lib -- cached_update`
+- **Key output:**
+  - Replaced upstream `codedpool/bulbul` minisign public key (`4B0D53AEECDBBDCB`) with the fork's newly generated minisign public key (`41B8BEA582536C65`) in both `src-tauri/tauri.conf.json` (`plugins.updater.pubkey`) and `src-tauri/src/desktop.rs` (`UPDATER_PUBLIC_KEY_B64`).
+  - Confirmed no other occurrences of the old public key remain under `src-tauri/`.
+  - User confirmed all 4 Android signing secrets (`ANDROID_KEYSTORE_*`) are configured on GitHub.
+  - **Verification:** `tauri.conf.json OK`; `tests::cached_update_requires_a_valid_minisign_signature` passed (`0.01s`).
+- **Files created or changed:**
+  - `src-tauri/tauri.conf.json`
+  - `src-tauri/src/desktop.rs`
+  - `PROGRESS.md`
+- **Deviations from the prompt:** None.
+- **Ready for next phase?** Yes — ready for `Phase 7(i)` (Android Full Parity: SQLite split-brain elimination, stale Kotlin model cleanup, instant stop + parallel Opus encode, silence gate, `prewarm`/`unload_if_idle`, post-STT dictionary/snippets, and TinyASR live streaming via `InputConnection.setComposingText()`).

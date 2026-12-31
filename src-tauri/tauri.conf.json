@@ -96,7 +96,7 @@
       "endpoints": [
         "https://github.com/jiadbinhanan/bulbul/releases/latest/download/latest.json"
       ],
-      "pubkey": "dW50cnVzdGVkIGNvbW1lbnQ6IG1pbmlzaWduIHB1YmxpYyBrZXk6IDRCMEQ1M0FFRUNEQkJEQ0IKUldUTHZkdnNybE1OUzRMUXZzS08wM1Q4a0YrNWpaMXM3S2l5VTRsS1ptWVBjZDArMXF4bTJnS3QK",
+      "pubkey": "dW50cnVzdGVkIGNvbW1lbnQ6IG1pbmlzaWduIHB1YmxpYyBrZXk6IDQxQjhCRUE1ODI1MzZDNjUKUldSbGJGT0NwYjY0UWFybnFWb05YWmUvTEVPaHhWNll5S1g0RU9pR2Z6TXNuUG5naDAwUEpiLzEK",
       "windows": {
         "installMode": "passive"
       }
