@@ -78,7 +78,7 @@ jobs:
           ANDROID_KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD }}
         run: |
           if [ -z "$ANDROID_KEYSTORE_BASE64" ]; then
-            echo "ANDROID_KEYSTORE_BASE64 not set — APK will be debug-signed (fallback)."
+            echo "::warning::ANDROID_KEYSTORE_BASE64 is not set — APK will use an ephemeral runner debug key! Android blocks in-place upgrades when signatures differ. Add ANDROID_KEYSTORE_BASE64/PASSWORD/ALIAS/KEY_PASSWORD secrets once so every CI APK upgrades seamlessly without uninstalling."
             exit 0
           fi
           KS="$RUNNER_TEMP/bulbul-release.jks"
@@ -91,11 +91,21 @@ jobs:
           } > src-tauri/gen/android/keystore.properties
           echo "Release keystore restored — APK will be release-signed."
 
+      - name: Compute monotonic Android versionCode
+        id: ver
+        run: |
+          VERSION=$(node -p "require('./src-tauri/tauri.conf.json').version")
+          IFS='.' read -r MAJOR MINOR PATCH <<< "${VERSION%%-*}"
+          MAJOR=${MAJOR:-1}; MINOR=${MINOR:-0}; PATCH=${PATCH:-0}
+          CODE=$(( MAJOR * 100000000 + MINOR * 1000000 + PATCH * 10000 + GITHUB_RUN_NUMBER ))
+          echo "version=$VERSION" >> "$GITHUB_OUTPUT"
+          echo "code=$CODE" >> "$GITHUB_OUTPUT"
+          echo "Computed ANDROID_VERSION_CODE=$CODE for v$VERSION (dev run #$GITHUB_RUN_NUMBER)"
+
       - name: Build APK (arm64, release)
-        # tauri runs beforeBuildCommand (npm run build) itself, then the
-        # Rust .so build + gradle assemble for the existing gen/android
-        # project. Release-signed when the keystore secret is set (above),
-        # debug-signed otherwise.
+        env:
+          ANDROID_VERSION_CODE: ${{ steps.ver.outputs.code }}
+          ANDROID_VERSION_NAME: ${{ steps.ver.outputs.version }}-dev.${{ github.run_number }}
         run: npx tauri android build --apk --target aarch64
 
       - name: Locate + rename APK
@@ -103,7 +113,7 @@ jobs:
         run: |
           APK=$(find src-tauri/gen/android/app/build/outputs/apk -name '*.apk' -path '*release*' | head -n1)
           if [ -z "$APK" ]; then echo "No APK produced"; exit 1; fi
-          OUT="bulbul-1.1.0-arm64-dev.apk"
+          OUT="bulbul-${{ steps.ver.outputs.version }}-arm64-dev.apk"
           cp "$APK" "$OUT"
           echo "path=$OUT" >> "$GITHUB_OUTPUT"
           ls -la "$OUT"
@@ -119,10 +129,10 @@ jobs:
         run: |
           gh release create android-dev \
             "${{ steps.apk.outputs.path }}" \
-            --title 'Bulbul Android dev build' \
+            --title 'Bulbul Android dev build (${{ steps.ver.outputs.version }}-dev.${{ github.run_number }})' \
             --prerelease \
-            --notes 'Rolling Android dev build from the `v1.1.1` branch. **Not for general use** — this is a pre-release for testing the merged desktop + Android v1.1.
+            --notes 'Rolling Android dev build from `main` (versionCode `${{ steps.ver.outputs.code }}`).
 
-          Sideload the `.apk` below (arm64 phones). It is debug-signed, so if you previously installed a differently-signed Bulbul you may need to uninstall first. Enabling Accessibility on a sideloaded install still needs the manual steps shown on the app'"'"'s permission screen. Each push to `v1.1.1` replaces this release.'
+          Install the `.apk` below to upgrade in place (requires `ANDROID_KEYSTORE_*` secrets to be configured on this repo for matching signatures across CI runs).'
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}

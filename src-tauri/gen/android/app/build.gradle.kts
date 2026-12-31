@@ -36,8 +36,11 @@ android {
         applicationId = project.findProperty("applicationId") as? String ?: defaultAppId
         minSdk = 24
         targetSdk = 36
-        versionCode = tauriProperties.getProperty("tauri.android.versionCode", "1").toInt()
-        versionName = tauriProperties.getProperty("tauri.android.versionName", "1.0")
+        val baseVersionCode = tauriProperties.getProperty("tauri.android.versionCode", "1").toInt()
+        val envVersionCode = System.getenv("ANDROID_VERSION_CODE")?.toIntOrNull()
+        versionCode = if (envVersionCode != null && envVersionCode > baseVersionCode) envVersionCode else baseVersionCode
+        versionName = System.getenv("ANDROID_VERSION_NAME")?.takeIf { it.isNotBlank() }
+            ?: tauriProperties.getProperty("tauri.android.versionName", "1.0")
     }
     signingConfigs {
         // Only register the release signer if keystore.properties is

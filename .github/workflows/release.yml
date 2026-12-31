@@ -183,7 +183,7 @@ jobs:
           ANDROID_KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD }}
         run: |
           if [ -z "$ANDROID_KEYSTORE_BASE64" ]; then
-            echo "ANDROID_KEYSTORE_BASE64 not set — APK will be debug-signed (fallback)."
+            echo "::warning::ANDROID_KEYSTORE_BASE64 is not set — release APK will use an ephemeral debug key! Set ANDROID_KEYSTORE_BASE64/PASSWORD/ALIAS/KEY_PASSWORD secrets so users can upgrade APKs in place."
             exit 0
           fi
           KS="$RUNNER_TEMP/bulbul-release.jks"
@@ -196,10 +196,22 @@ jobs:
           } > src-tauri/gen/android/keystore.properties
           echo "Release keystore restored — APK will be release-signed."
 
+      - name: Compute release Android versionCode
+        id: ver
+        run: |
+          VERSION="${GITHUB_REF_NAME#v}"
+          IFS='.' read -r MAJOR MINOR PATCH <<< "${VERSION%%-*}"
+          MAJOR=${MAJOR:-1}; MINOR=${MINOR:-0}; PATCH=${PATCH:-0}
+          # +9999 ensures a tagged release always upgrades cleanly over any dev build of the same semver.
+          CODE=$(( MAJOR * 100000000 + MINOR * 1000000 + PATCH * 10000 + 9999 ))
+          echo "version=$VERSION" >> "$GITHUB_OUTPUT"
+          echo "code=$CODE" >> "$GITHUB_OUTPUT"
+          echo "Computed release ANDROID_VERSION_CODE=$CODE for v$VERSION"
+
       - name: Build APK (arm64)
-        # tauri runs beforeBuildCommand (npm run build) itself, then the
-        # Rust .so build + gradle assemble for the tracked gen/android
-        # project. NDK comes preinstalled on the runner image.
+        env:
+          ANDROID_VERSION_CODE: ${{ steps.ver.outputs.code }}
+          ANDROID_VERSION_NAME: ${{ steps.ver.outputs.version }}
         run: npx tauri android build --apk --target aarch64
 
       - name: Upload APK to the release

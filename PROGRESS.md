@@ -391,3 +391,29 @@
   - `PROGRESS.md`
 - **Deviations from the prompt:** Caught and removed an accidental duplicate `case "cloud":` SVG insertion inside Android's `renderPane` in `SettingsView.jsx` before final build.
 - **Ready for next phase?** Yes — ready for `Phase 7(g)` (Android Full Parity: SQLite split-brain elimination, stale Kotlin model cleanup, instant stop + parallel Opus encode, silence/min-duration gate, `prewarm`/`unload_if_idle`, post-STT dictionary/snippets, and TinyASR live streaming via `InputConnection.setComposingText()`).
+
+## Phase 7(g) — GitHub CI/CD In-Place Upgrade Hardening (Windows & Android)
+- **Status:** PASS
+- **Commands run:**
+  - `node -e "JSON.parse(require('fs').readFileSync('D:/Software Projects/Bulbul/src-tauri/tauri.conf.json','utf8')); console.log('tauri.conf.json OK')"`
+  - Stopped running installed release copy (`C:\Users\jiadb\AppData\Local\Bulbul\bulbul.exe`, PID `27424`) and launched debug test build (`D:\Software Projects\Bulbul\src-tauri\target\debug\bulbul.exe`, PID `27060`)
+- **Key output:**
+  - **Root causes identified for CI/CD upgrades:**
+    - `tauri.conf.json` pointed `plugins.updater.endpoints` at upstream `codedpool/bulbul` instead of `jiadbinhanan/bulbul`, and did not explicitly pin `bundle.windows.nsis.installMode = "currentUser"`.
+    - `windows-dev.yml` used `-Depth 10` JSON serialization when toggling `createUpdaterArtifacts` and had no warning when `TAURI_SIGNING_PRIVATE_KEY` was unset.
+    - `android-dev.yml` & `release.yml` left `versionCode` stuck at `1002003` across every CI run, hardcoded `bulbul-1.1.0-arm64-dev.apk`, and silently fell back to ephemeral random runner debug keys when `ANDROID_KEYSTORE_BASE64` was unset (causing Android signature mismatch errors blocking in-place updates).
+  - **Fixes applied:**
+    - `src-tauri/tauri.conf.json`: explicitly pinned `bundle.windows.nsis.installMode = "currentUser"` (always replaces `%LOCALAPPDATA%\Bulbul\bulbul.exe` in place, keeping `%APPDATA%\Bulbul\` intact) and updated `plugins.updater.endpoints` to `https://github.com/jiadbinhanan/bulbul/releases/latest/download/latest.json`.
+    - `src-tauri/gen/android/app/build.gradle.kts`: added `ANDROID_VERSION_CODE` (guarded `max` against `tauri.properties`) and `ANDROID_VERSION_NAME` env overrides.
+    - `.github/workflows/windows-dev.yml`: upgraded JSON rewrite to `-Depth 20`, added `::warning::` when `TAURI_SIGNING_PRIVATE_KEY` is missing, and updated release notes explaining safe in-place upgrades.
+    - `.github/workflows/android-dev.yml` & `.github/workflows/release.yml`: computed strictly monotonic `ANDROID_VERSION_CODE` (`major*100_000_000 + minor*1_000_000 + patch*10_000 + run_number` for dev; `+ 9999` for tagged releases so releases always supersede dev builds of the same semver), dynamic APK name `bulbul-${VERSION}-arm64-dev.apk`, updated stale `v1.1.1` notes, and added `::warning::` when `ANDROID_KEYSTORE_BASE64` is unset.
+  - **Verification:** `tauri.conf.json` parsed cleanly; desktop test app `D:\Software Projects\Bulbul\src-tauri\target\debug\bulbul.exe` confirmed running (PID `27060`).
+- **Files created or changed:**
+  - `src-tauri/tauri.conf.json`
+  - `src-tauri/gen/android/app/build.gradle.kts`
+  - `.github/workflows/windows-dev.yml`
+  - `.github/workflows/android-dev.yml`
+  - `.github/workflows/release.yml`
+  - `PROGRESS.md`
+- **Deviations from the prompt:** Inserted CI/CD in-place upgrade hardening before Android feature parity per user's immediate request; kept existing `pubkey` / `UPDATER_PUBLIC_KEY_B64` untouched until user generates their own fork minisign keypair and sets repository secrets.
+- **Ready for next phase?** Yes — ready for `Phase 7(h)` (Android Full Parity: SQLite split-brain elimination, stale Kotlin model cleanup, instant stop + parallel Opus encode, silence gate, `prewarm`/`unload_if_idle`, post-STT dictionary/snippets, and TinyASR live streaming via `InputConnection.setComposingText()`).

@@ -40,11 +40,11 @@ jobs:
         shell: pwsh
         run: |
           if ("${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}" -eq "") {
-            Write-Host "No TAURI_SIGNING_PRIVATE_KEY found; disabling updater artifacts so Windows installer builds cleanly without signing..."
+            Write-Host "::warning::TAURI_SIGNING_PRIVATE_KEY is not set. Manual NSIS .exe installs will still upgrade in place cleanly (preserving AppData/DB/models), but signed in-app auto-update (latest.json) requires setting TAURI_SIGNING_PRIVATE_KEY and matching pubkey."
             $confPath = "src-tauri/tauri.conf.json"
             $json = Get-Content $confPath -Raw | ConvertFrom-Json
             $json.bundle.createUpdaterArtifacts = $false
-            $json | ConvertTo-Json -Depth 10 | Set-Content $confPath
+            $json | ConvertTo-Json -Depth 20 | Set-Content $confPath
             echo "include_updater=false" >> $env:GITHUB_OUTPUT
           } else {
             echo "include_updater=true" >> $env:GITHUB_OUTPUT
@@ -66,9 +66,9 @@ jobs:
           tagName: windows-dev
           releaseName: 'Bulbul Windows Build'
           releaseBody: |
-            Automated Windows build of Bulbul with Google Gemini 3.5 Transcribe support for Bengali and Banglish Coding dictation.
-            
-            Download and run the `.exe` NSIS installer below.
+            Automated Windows build of Bulbul (run #${{ github.run_number }}).
+
+            Run the `.exe` NSIS installer below to upgrade an existing installation in place — your settings, API keys, history DB, and downloaded local TinyASR models under `%APPDATA%\Bulbul` are preserved automatically.
           releaseDraft: false
           prerelease: true
           includeUpdaterJson: ${{ steps.prep.outputs.include_updater == 'true' }}
