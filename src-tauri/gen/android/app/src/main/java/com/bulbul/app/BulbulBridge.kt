@@ -18,7 +18,12 @@ data class ProcessAudioOptions(
     val phase2Model: String? = null,
     val thinkingLevel: String? = null,
     val selectedText: String? = null,
-    val sttProvider: String? = null
+    val sttProvider: String? = null,
+    val sttModel: String? = null,
+    val hybridCleanupEnabled: Boolean? = null,
+    val preTranscribedText: String? = null,
+    val appPkg: String? = null,
+    val appName: String? = null
 ) {
     fun toJson(): String {
         val obj = JSONObject()
@@ -33,6 +38,11 @@ data class ProcessAudioOptions(
         thinkingLevel?.let { obj.put("thinking_level", it) }
         selectedText?.let { obj.put("selected_text", it) }
         sttProvider?.let { obj.put("stt_provider", it) }
+        sttModel?.let { obj.put("stt_model", it) }
+        hybridCleanupEnabled?.let { obj.put("hybrid_cleanup_enabled", it) }
+        preTranscribedText?.let { obj.put("pre_transcribed_text", it) }
+        appPkg?.let { obj.put("app_pkg", it) }
+        appName?.let { obj.put("app_name", it) }
         return obj.toString()
     }
 }
@@ -43,7 +53,8 @@ data class ProcessAudioResult(
     val phase2ProcessedText: String,
     val activeText: String,
     val transcriptionTryId: Long,
-    val postProcessTryId: Long?
+    val postProcessTryId: Long?,
+    val error: String = ""
 ) {
     companion object {
         fun fromJson(jsonStr: String): ProcessAudioResult {
@@ -60,7 +71,8 @@ data class ProcessAudioResult(
                 transcriptionTryId = obj.optLong("transcription_try_id", 0L),
                 postProcessTryId = if (obj.has("post_process_try_id") && !obj.isNull("post_process_try_id")) {
                     obj.optLong("post_process_try_id")
-                } else null
+                } else null,
+                error = obj.optString("error", "")
             )
         }
     }
@@ -93,12 +105,17 @@ data class ContextModeItem(
     val phase2Enabled: Boolean,
     val phase2Provider: String,
     val phase2Model: String,
-    val thinkingLevel: String?
+    val thinkingLevel: String?,
+    val language: String = "auto",
+    val sttProvider: String = "auto",
+    val sttModel: String = "",
+    val hybridCleanupEnabled: Boolean = false
 )
 
 /**
  * JNI Bridge connecting Android services (InputMethodService, ForegroundService)
- * directly to the unified Bulbul Rust Core (SQLite, Ogg Opus encoder, Gemini/Groq STT, WebDAV sync).
+ * directly to the unified Bulbul Rust Core (SQLite, Ogg Opus encoder, TinyASR live streaming,
+ * Gemini/Groq/Cerebras, WebDAV sync).
  */
 object BulbulBridge {
     private const val TAG = "BulbulBridge"
@@ -112,9 +129,6 @@ object BulbulBridge {
         }
     }
 
-    /**
-     * Initializes Rust Core data directory to match Android Context.filesDir.
-     */
     @JvmStatic
     external fun initDataDir(dirPath: String)
 
@@ -127,9 +141,6 @@ object BulbulBridge {
         }
     }
 
-    /**
-     * Legacy audio processor: returns final active text string.
-     */
     @JvmStatic
     external fun processVoiceAudio(
         pcmBytes: ByteArray,
@@ -138,10 +149,6 @@ object BulbulBridge {
         contextModeId: Long
     ): String
 
-    /**
-     * Modern audio processor with structured runtime overrides.
-     * Returns JSON of { recording_id, phase1_raw_text, phase2_processed_text, active_text, ... }
-     */
     @JvmStatic
     external fun processVoiceAudioWithOptions(
         pcmBytes: ByteArray,
@@ -149,9 +156,6 @@ object BulbulBridge {
         optionsJson: String
     ): String
 
-    /**
-     * Transforms highlighted text in-place using Gemini/Groq (e.g. Polish, Translate, Code, Email).
-     */
     @JvmStatic
     external fun transformSelectedText(
         selectedText: String,
@@ -159,10 +163,6 @@ object BulbulBridge {
         customPrompt: String?
     ): String
 
-    /**
-     * Re-runs Phase 2 post-processing on an existing transcription try with a new mode/model.
-     * Saves new try to SQLite and returns the transformed text.
-     */
     @JvmStatic
     external fun rerunPhase2(
         recordingId: String,
@@ -173,46 +173,39 @@ object BulbulBridge {
         thinkingLevel: String?
     ): String
 
-    /**
-     * Returns recent recordings formatted as JSON for the Mini History Drawer.
-     */
     @JvmStatic
     external fun getRecentRecordings(limit: Int): String
 
-    /**
-     * Returns vocabulary profiles loaded directly from SQLite as JSON.
-     */
     @JvmStatic
     external fun getVocabularyProfiles(): String
 
-    /**
-     * Toggles a vocabulary profile active/inactive in SQLite.
-     */
     @JvmStatic
     external fun toggleVocabularyProfile(id: Long, active: Boolean): Boolean
 
-    /**
-     * Returns context modes from SQLite as JSON.
-     */
     @JvmStatic
     external fun getContextModes(): String
 
-    /**
-     * Returns JSON status of a local TinyASR model pack (e.g. "bn").
-     */
     @JvmStatic
     external fun getLocalModelStatus(packId: String): String
 
-    /**
-     * Releases loaded TinyASR weights from RAM immediately (e.g. onTrimMemory).
-     */
     @JvmStatic
     external fun unloadLocalModel(): Boolean
 
-    /**
-     * Triggers bidirectional WebDAV cloud sync manually via the Rust core.
-     * Returns status message.
-     */
+    @JvmStatic
+    external fun prewarmLocalModel(packId: String)
+
+    @JvmStatic
+    external fun startLiveLocalSession(language: String, hotwordsJson: String): String
+
+    @JvmStatic
+    external fun pushLiveAudioChunk(pcmBytes: ByteArray, sampleRate: Int): String
+
+    @JvmStatic
+    external fun finishLiveLocalSession(): String
+
+    @JvmStatic
+    external fun cancelLiveLocalSession()
+
     @JvmStatic
     external fun syncWebdav(): String
 
@@ -235,7 +228,50 @@ object BulbulBridge {
         }
     }
 
-    // Helper functions for easy Kotlin consumption
+    fun safePrewarmLocalModel(packId: String = "bn") {
+        try {
+            prewarmLocalModel(packId)
+        } catch (t: Throwable) {
+            Log.w(TAG, "prewarmLocalModel failed", t)
+        }
+    }
+
+    fun safeStartLiveLocalSession(language: String, hotwords: List<String> = emptyList()): Boolean {
+        return try {
+            val hwJson = JSONArray(hotwords).toString()
+            startLiveLocalSession(language, hwJson) == "ok"
+        } catch (t: Throwable) {
+            Log.w(TAG, "startLiveLocalSession failed", t)
+            false
+        }
+    }
+
+    fun safePushLiveAudioChunk(pcmBytes: ByteArray, sampleRate: Int = AudioRecorder.SAMPLE_RATE_HZ): String {
+        return try {
+            pushLiveAudioChunk(pcmBytes, sampleRate)
+        } catch (t: Throwable) {
+            Log.w(TAG, "pushLiveAudioChunk failed", t)
+            ""
+        }
+    }
+
+    fun safeFinishLiveLocalSession(): String {
+        return try {
+            finishLiveLocalSession()
+        } catch (t: Throwable) {
+            Log.w(TAG, "finishLiveLocalSession failed", t)
+            ""
+        }
+    }
+
+    fun safeCancelLiveLocalSession() {
+        try {
+            cancelLiveLocalSession()
+        } catch (t: Throwable) {
+            Log.w(TAG, "cancelLiveLocalSession failed", t)
+        }
+    }
+
     fun fetchRecentRecordings(limit: Int = 20): List<HistoryItem> {
         return try {
             val jsonStr = getRecentRecordings(limit)
@@ -297,13 +333,17 @@ object BulbulBridge {
                     ContextModeItem(
                         id = o.optLong("id"),
                         name = o.optString("name"),
-                        description = o.optString("description"),
-                        icon = o.optString("icon"),
+                        description = o.optString("description", ""),
+                        icon = o.optString("icon", "⚡"),
                         defaultPhase1Mode = o.optString("default_phase1_mode", "smart"),
                         phase2Enabled = o.optBoolean("phase2_enabled", false),
                         phase2Provider = o.optString("phase2_provider", "gemini"),
-                        phase2Model = o.optString("phase2_model", "gemini-2.5-flash"),
-                        thinkingLevel = if (o.has("thinking_level") && !o.isNull("thinking_level")) o.optString("thinking_level") else null
+                        phase2Model = o.optString("phase2_model", "gemini-3.8-flash"),
+                        thinkingLevel = if (o.has("thinking_level") && !o.isNull("thinking_level")) o.optString("thinking_level") else null,
+                        language = o.optString("language", "auto"),
+                        sttProvider = o.optString("stt_provider", "auto"),
+                        sttModel = o.optString("stt_model", ""),
+                        hybridCleanupEnabled = o.optBoolean("hybrid_cleanup_enabled", false)
                     )
                 )
             }

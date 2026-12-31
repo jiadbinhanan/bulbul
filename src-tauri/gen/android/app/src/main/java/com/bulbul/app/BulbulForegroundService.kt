@@ -117,97 +117,121 @@ class BulbulForegroundService : Service() {
         super.onDestroy()
     }
 
-    /// Tap-to-toggle: first tap starts the recorder, second tap stops
-    /// it, transcribes via Groq, and injects the result into the
-    /// focused field. If Groq fails for any reason (no API key, no
-    /// network, server error) we fall back to writing the WAV to
-    /// filesDir/recordings/ so the user's audio isn't lost.
+    /// Tap-to-toggle: first tap starts recording, second tap stops, checks silence gate,
+    /// processes via structured Rust JNI pipeline, and injects into the focused field.
     private fun onBubbleTap() {
         val r = recorder ?: return
         if (r.isRecording()) {
+            val durMs = r.elapsedMs()
+            val peak = r.peakAmplitude
             val pcm = r.stopRawPcm()
             bubbleView?.setRecording(false)
-            if (pcm != null) processCapturedAudio(pcm)
+            if (pcm != null) processCapturedAudio(pcm, durMs, peak)
         } else {
-            val ok = r.start()
-            if (ok) {
-                pendingAppPackage = BulbulAccessibilityService.targetPackage
-                bubbleView?.setRecording(true)
-                restoreNormalNotification()
-            } else {
-                Log.w(TAG, "recorder failed to start — RECORD_AUDIO probably not granted")
-                showPermissionRecovery("Microphone is off")
-            }
+            startBubbleRecording(r)
         }
     }
 
-    /// Long-press: hold-to-talk. Press starts; release stops + sends.
-    /// BubbleView fires the release once it sees ACTION_UP after a
-    /// long-press has fired.
     private fun onBubbleLongPress() {
         val r = recorder ?: return
-        if (!r.isRecording()) {
-            if (r.start()) {
-                pendingAppPackage = BulbulAccessibilityService.targetPackage
-                bubbleView?.setRecording(true)
-                restoreNormalNotification()
-            } else {
-                Log.w(TAG, "recorder failed to start on long-press — RECORD_AUDIO probably not granted")
-                showPermissionRecovery("Microphone is off")
+        if (!r.isRecording()) startBubbleRecording(r)
+    }
+
+    private fun startBubbleRecording(r: AudioRecorder) {
+        val sttProv = BulbulConfig.sttProvider(this)
+        if (sttProv == "tinyasr" || sttProv == "tinyasr_hybrid") {
+            if (!BulbulBridge.isLocalModelInstalled("bn")) {
+                showToast("TinyASR বাংলা মডেল ডাউনলোড করা নেই — অ্যাপের Settings → Local Models থেকে ডাউনলোড করুন।")
+                return
             }
+        }
+        val ok = r.start()
+        if (ok) {
+            pendingAppPackage = BulbulAccessibilityService.targetPackage
+            bubbleView?.setProcessing(false)
+            bubbleView?.setRecording(true)
+            restoreNormalNotification()
+        } else {
+            Log.w(TAG, "recorder failed to start — RECORD_AUDIO probably not granted")
+            showPermissionRecovery("Microphone is off")
         }
     }
 
     private fun onBubbleHoldReleased() {
         val r = recorder ?: return
         if (r.isRecording()) {
+            val durMs = r.elapsedMs()
+            val peak = r.peakAmplitude
             val pcm = r.stopRawPcm()
             bubbleView?.setRecording(false)
-            if (pcm != null) processCapturedAudio(pcm)
+            if (pcm != null) processCapturedAudio(pcm, durMs, peak)
         }
     }
 
-    /// Off-main-thread: pass raw PCM to the unified Rust core via JNI
-    /// (Ogg Opus encode, SQLite storage, Gemini/Groq STT, Phase 2 post-processing, WebDAV auto-sync),
-    /// then inject the result into the focused field.
-    private fun processCapturedAudio(pcm: ByteArray) {
+    private fun showToast(msg: String, length: Int = android.widget.Toast.LENGTH_SHORT) {
+        android.os.Handler(android.os.Looper.getMainLooper()).post {
+            android.widget.Toast.makeText(this, msg, length).show()
+        }
+    }
+
+    /// Off-main-thread: pass raw PCM + live config + target app metadata to the unified Rust core.
+    private fun processCapturedAudio(pcm: ByteArray, durationMs: Long, peakAmplitude: Float) {
+        if (durationMs < MIN_DICTATION_MS || peakAmplitude < MIN_SPEECH_AMPLITUDE) {
+            Log.i(TAG, "bubble audio skipped (dur=${durationMs}ms peak=$peakAmplitude)")
+            return
+        }
         val appPkg = pendingAppPackage
+        bubbleView?.setProcessing(true)
         thread(name = "BulbulTranscribe", isDaemon = true) {
-            val lang = BulbulConfig.language(this)
-            val contextModeId = BulbulConfig.activeContextModeId(this)
-
-            val finalText = try {
-                BulbulBridge.processVoiceAudio(pcm, AudioRecorder.SAMPLE_RATE_HZ, lang, contextModeId)
-            } catch (t: Throwable) {
-                Log.e(TAG, "BulbulBridge.processVoiceAudio failed", t)
-                ""
-            }
-
-            if (finalText.isNotBlank()) {
+            try {
+                val lang = BulbulConfig.language(this)
+                val contextModeId = BulbulConfig.activeContextModeId(this)
+                val sttProv = BulbulConfig.sttProvider(this)
+                val p1Mode = BulbulConfig.phase1Mode(this)
                 val friendly = friendlyAppName(appPkg)
-                val mode = BulbulConfig.mode(this)
-                val injected = TextInjector.inject(finalText)
-                Log.i(TAG, "transcript len=${finalText.length} mode=$mode app=$friendly injected=$injected")
 
-                val durationMs = (pcm.size.toLong() * 1000L) / (AudioRecorder.SAMPLE_RATE_HZ * 2L)
-                val words = finalText.trim().split(Regex("\\s+")).count { it.isNotEmpty() }
-                Telemetry.track(this, "dictation_completed", org.json.JSONObject().apply {
-                    put("mode", mode)
-                    put("language", lang)
-                    put("duration_bucket", Telemetry.durationBucket(durationMs))
-                    put("word_count_bucket", Telemetry.wordCountBucket(words))
-                })
+                val opts = ProcessAudioOptions(
+                    language = lang,
+                    contextModeId = contextModeId,
+                    phase1Mode = p1Mode,
+                    sttProvider = sttProv,
+                    appPkg = appPkg ?: "android.bubble",
+                    appName = friendly ?: "Floating Bubble"
+                )
 
-                if (!injected) clipboardFallback(finalText)
-            } else {
-                Log.i(TAG, "transcript was blank — no speech detected or transcription failed")
-                android.os.Handler(android.os.Looper.getMainLooper()).post {
-                    android.widget.Toast.makeText(
-                        this,
-                        "Bulbul: কোনো কথা শোনা যায়নি (বা API Key চেক করুন)",
-                        android.widget.Toast.LENGTH_SHORT
-                    ).show()
+                val resJson = try {
+                    BulbulBridge.processVoiceAudioWithOptions(
+                        pcm,
+                        AudioRecorder.SAMPLE_RATE_HZ,
+                        opts.toJson()
+                    )
+                } catch (t: Throwable) {
+                    Log.e(TAG, "BulbulBridge.processVoiceAudioWithOptions failed", t)
+                    "{}"
                 }
+                val result = ProcessAudioResult.fromJson(resJson)
+
+                if (result.activeText.isNotBlank()) {
+                    val injected = TextInjector.inject(result.activeText)
+                    Log.i(TAG, "bubble transcript len=${result.activeText.length} stt=$sttProv app=$friendly injected=$injected")
+
+                    val words = result.activeText.trim().split(Regex("\\s+")).count { it.isNotEmpty() }
+                    Telemetry.track(this, "dictation_completed", org.json.JSONObject().apply {
+                        put("mode", p1Mode)
+                        put("language", lang)
+                        put("surface", "bubble")
+                        put("duration_bucket", Telemetry.durationBucket(durationMs))
+                        put("word_count_bucket", Telemetry.wordCountBucket(words))
+                    })
+
+                    if (!injected) clipboardFallback(result.activeText)
+                } else {
+                    val msg = result.error.ifBlank { "কোনো কথা শোনা যায়নি বা API Key চেক করুন।" }
+                    Log.i(TAG, "bubble transcript blank: $msg")
+                    showToast("Swaralipi: $msg", android.widget.Toast.LENGTH_LONG)
+                }
+            } finally {
+                bubbleView?.setProcessing(false)
             }
         }
     }
@@ -734,6 +758,8 @@ class BulbulForegroundService : Service() {
         private const val BUBBLE_PREFS = "bulbul_bubble"
         private const val BUBBLE_X = "x"
         private const val BUBBLE_Y = "y"
+        private const val MIN_DICTATION_MS = 350L
+        private const val MIN_SPEECH_AMPLITUDE = 0.008f
 
         /// Start the foreground service if it isn't already running.
         /// Safe to call repeatedly.
@@ -777,14 +803,15 @@ private class BubbleView(context: Context, private val cb: BubbleCallbacks) : Vi
     /// setting in showBubble) is what makes it see-through; nothing here
     /// dims the icon itself.
     private val tilePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-        color = Color.BLACK
+        color = COLOR_ESPRESSO
         style = Paint.Style.FILL
-        // Soft drop shadow so the tile reads as floating above any
-        // background. Needs a software layer to render on all APIs.
-        setShadowLayer(10f, 0f, 4f, Color.argb(90, 0, 0, 0))
+        setShadowLayer(12f, 0f, 4f, Color.argb(120, 0, 0, 0))
     }
-    /// The Bulbul bird, keyed to a transparent PNG (drawable-nodpi/
-    /// bulbul_bird.png) — same art the launcher foreground uses.
+    private val idleRingPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+        color = COLOR_TERRACOTTA
+        style = Paint.Style.STROKE
+        strokeWidth = 3.5f
+    }
     private val birdBitmap: Bitmap? = try {
         BitmapFactory.decodeResource(context.resources, R.drawable.bulbul_bird)
     } catch (t: Throwable) {
@@ -794,14 +821,13 @@ private class BubbleView(context: Context, private val cb: BubbleCallbacks) : Vi
     private val birdPaint = Paint(Paint.ANTI_ALIAS_FLAG or Paint.FILTER_BITMAP_FLAG)
     private val birdDst = android.graphics.RectF()
     private val tileRect = android.graphics.RectF()
-    /// Animated border drawn while recording — alpha/inset driven by a
-    /// repeating animator so "live mic" is unmissable at a glance.
     private val pulsePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
         color = COLOR_RECORDING
         style = Paint.Style.STROKE
         strokeWidth = 6f
     }
     private var recording = false
+    private var processing = false
     private var pulse = 0f
     private var pulser: android.animation.ValueAnimator? = null
 
@@ -848,30 +874,49 @@ private class BubbleView(context: Context, private val cb: BubbleCallbacks) : Vi
     fun setRecording(active: Boolean) {
         post {
             recording = active
-            pulser?.cancel(); pulser = null
-            if (active) {
-                pulser = android.animation.ValueAnimator.ofFloat(0f, 1f).apply {
-                    duration = 1100
-                    repeatCount = android.animation.ValueAnimator.INFINITE
-                    addUpdateListener { pulse = it.animatedValue as Float; invalidate() }
-                    start()
-                }
-            }
+            if (active) processing = false
+            updatePulser()
             invalidate()
         }
     }
 
+    fun setProcessing(active: Boolean) {
+        post {
+            processing = active
+            if (active) recording = false
+            updatePulser()
+            invalidate()
+        }
+    }
+
+    private fun updatePulser() {
+        pulser?.cancel(); pulser = null
+        if (recording || processing) {
+            pulser = android.animation.ValueAnimator.ofFloat(0f, 1f).apply {
+                duration = if (recording) 950 else 1300
+                repeatCount = android.animation.ValueAnimator.INFINITE
+                addUpdateListener { pulse = it.animatedValue as Float; invalidate() }
+                start()
+            }
+        }
+    }
+
     override fun onDraw(canvas: Canvas) {
-        val pad = 8f // room for the drop shadow + recording border
+        val pad = 8f
         tileRect.set(pad, pad, width - pad, height - pad)
         val radius = tileRect.width() * TILE_CORNER_FRACTION
 
-        // Black rounded-square tile — the app-icon ground.
+        // Warm Swaralipi espresso rounded tile with subtle terracotta accent border.
+        tilePaint.color = when {
+            recording -> COLOR_RECORDING_BG
+            processing -> COLOR_PROCESSING_BG
+            else -> COLOR_ESPRESSO
+        }
         canvas.drawRoundRect(tileRect, radius, radius, tilePaint)
+        if (!recording && !processing) {
+            canvas.drawRoundRect(tileRect, radius, radius, idleRingPaint)
+        }
 
-        // The gold bird, centered and scaled to the same proportion the
-        // launcher foreground uses, so the bubble is literally the app
-        // icon.
         val bmp = birdBitmap
         if (bmp != null && bmp.width > 0 && bmp.height > 0) {
             val maxSide = tileRect.width() * BIRD_TILE_FRACTION
@@ -884,11 +929,10 @@ private class BubbleView(context: Context, private val cb: BubbleCallbacks) : Vi
             canvas.drawBitmap(bmp, null, birdDst, birdPaint)
         }
 
-        // Recording: a pulsing red border hugging the tile — keeps the
-        // icon itself black while making "live mic" unmissable.
-        if (recording) {
-            pulsePaint.alpha = (120 + (1f - pulse) * 135).toInt().coerceIn(0, 255)
-            val grow = pulse * 3f
+        if (recording || processing) {
+            pulsePaint.color = if (recording) COLOR_RECORDING else COLOR_TERRACOTTA
+            pulsePaint.alpha = (115 + (1f - pulse) * 140).toInt().coerceIn(0, 255)
+            val grow = pulse * (if (recording) 3.8f else 2.2f)
             val rr = android.graphics.RectF(
                 tileRect.left - grow, tileRect.top - grow,
                 tileRect.right + grow, tileRect.bottom + grow,
@@ -959,9 +1003,11 @@ private class BubbleView(context: Context, private val cb: BubbleCallbacks) : Vi
         // Bird size as a fraction of the tile — matches the launcher
         // foreground's padding so the bubble is the same icon.
         private const val BIRD_TILE_FRACTION = 0.56f
-        // Cherry red for the recording border, so a glance tells you
-        // whether audio is live.
-        private val COLOR_RECORDING = Color.parseColor("#EF4444")
+        private val COLOR_ESPRESSO = Color.parseColor("#1D1D20")
+        private val COLOR_TERRACOTTA = Color.parseColor("#D7835D")
+        private val COLOR_RECORDING = Color.parseColor("#D7835D")
+        private val COLOR_RECORDING_BG = Color.parseColor("#4D231C")
+        private val COLOR_PROCESSING_BG = Color.parseColor("#3B2E29")
     }
 }
 

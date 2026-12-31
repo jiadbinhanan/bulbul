@@ -110,7 +110,9 @@ import androidx.savedstate.SavedStateRegistryOwner
 import androidx.savedstate.setViewTreeSavedStateRegistryOwner
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
@@ -206,20 +208,26 @@ class BulbulInputMethodService : InputMethodService(),
     private val activeLanguage = mutableStateOf("auto")
     private val activeSttProvider = mutableStateOf("cloud")
     private val statusMessage = mutableStateOf<String?>(null)
+    private val darkThemeState = mutableStateOf(true)
+    private val livePreviewState = mutableStateOf("")
+    private val elapsedSecsState = mutableLongStateOf(0L)
+    private var liveStreamingActive = false
+    private var liveChunkChannel: Channel<ByteArray>? = null
+    private var liveWorkerJob: Job? = null
 
-    // Milestone 5: Ribbon Overrides
+    // Ribbon Overrides
     private val phase1ModeState = mutableStateOf("smart") // "smart" or "verbatim"
     private val vocabEnabledState = mutableStateOf(true)
     private val activeVocabProfileIdState = mutableStateOf<Long?>(null)
-    private val phase2OverrideState = mutableStateOf<String?>("auto") // "auto", "off", "gemini-flash", "gemini-pro", "groq"
+    private val phase2OverrideState = mutableStateOf<String?>("auto") // "auto", "off", "gemini-flash", "gemini-hydrogen", "groq", "cerebras"
 
-    // Milestone 5: Selection Action State
+    // Selection Action State
     private val selectedTextState = mutableStateOf("")
 
-    // Milestone 5: Post-Dictation Contextual Magic Bar
+    // Post-Dictation Contextual Magic Bar
     private val lastDictationState = mutableStateOf<LastDictationInfo?>(null)
 
-    // Milestone 5: Mini History Drawer
+    // Mini History Drawer
     private val showHistoryDrawerState = mutableStateOf(false)
     private val recentRecordingsState = mutableStateOf<List<HistoryItem>>(emptyList())
     private val vocabProfilesState = mutableStateOf<List<VocabProfileItem>>(emptyList())
@@ -231,20 +239,24 @@ class BulbulInputMethodService : InputMethodService(),
         savedStateRegistryController.performRestore(null)
         lifecycleRegistry.handleLifecycleEvent(Lifecycle.Event.ON_CREATE)
         recorder = AudioRecorder(this)
+        syncConfigState()
+        loadDataFromRust()
+        Log.i(TAG, "BulbulInputMethodService (Swaralipi UI) created")
+    }
+
+    private fun syncConfigState() {
         activeLanguage.value = BulbulConfig.language(this)
         activeContextModeId.longValue = BulbulConfig.activeContextModeId(this)
         activeSttProvider.value = BulbulConfig.sttProvider(this)
-        loadDataFromRust()
-        Log.i(TAG, "BulbulInputMethodService created")
+        phase1ModeState.value = BulbulConfig.phase1Mode(this)
+        darkThemeState.value = BulbulConfig.keyboardDarkTheme(this)
     }
 
     override fun onWindowShown() {
         super.onWindowShown()
         lifecycleRegistry.handleLifecycleEvent(Lifecycle.Event.ON_START)
         lifecycleRegistry.handleLifecycleEvent(Lifecycle.Event.ON_RESUME)
-        activeLanguage.value = BulbulConfig.language(this)
-        activeContextModeId.longValue = BulbulConfig.activeContextModeId(this)
-        activeSttProvider.value = BulbulConfig.sttProvider(this)
+        syncConfigState()
         updateSelectedText()
         loadDataFromRust()
     }
@@ -261,7 +273,15 @@ class BulbulInputMethodService : InputMethodService(),
     override fun onWindowHidden() {
         super.onWindowHidden()
         if (keyboardState.value == VoiceKeyboardState.RECORDING) {
+            val durMs = recorder?.elapsedMs() ?: 0L
             cancelRecording()
+            if (durMs >= 600L) {
+                Toast.makeText(
+                    this,
+                    "Swaralipi: keyboard closed before finishing — recording cancelled.",
+                    Toast.LENGTH_SHORT
+                ).show()
+            }
         }
         showHistoryDrawerState.value = false
         lifecycleRegistry.handleLifecycleEvent(Lifecycle.Event.ON_PAUSE)
@@ -335,11 +355,15 @@ class BulbulInputMethodService : InputMethodService(),
             setViewTreeSavedStateRegistryOwner(this@BulbulInputMethodService)
 
             setContent {
-                BulbulKeyboardTheme {
+                val isDark = darkThemeState.value
+                BulbulKeyboardTheme(dark = isDark) {
                     BulbulKeyboardScreen(
+                        darkTheme = isDark,
                         state = keyboardState.value,
                         deckMode = deckModeState.value,
                         audioAmplitude = audioAmplitudeState.floatValue,
+                        elapsedSecs = elapsedSecsState.longValue,
+                        livePreviewText = livePreviewState.value,
                         contextModeId = activeContextModeId.longValue,
                         language = activeLanguage.value,
                         sttProvider = activeSttProvider.value,
@@ -354,6 +378,26 @@ class BulbulInputMethodService : InputMethodService(),
                         recentRecordings = recentRecordingsState.value,
                         vocabProfiles = vocabProfilesState.value,
                         contextModes = contextModesState.value,
+                        onToggleTheme = {
+                            val next = !darkThemeState.value
+                            darkThemeState.value = next
+                            BulbulConfig.setKeyboardDarkTheme(this@BulbulInputMethodService, next)
+                        },
+                        onCopyPreview = {
+                            val txt = livePreviewState.value.ifBlank { lastDictationState.value?.currentActiveText.orEmpty() }
+                            if (txt.isNotBlank()) {
+                                val cm = getSystemService(Context.CLIPBOARD_SERVICE) as? android.content.ClipboardManager
+                                cm?.setPrimaryClip(android.content.ClipData.newPlainText("Swaralipi", txt))
+                                Toast.makeText(this@BulbulInputMethodService, "Copied!", Toast.LENGTH_SHORT).show()
+                            }
+                        },
+                        onResetPreview = {
+                            livePreviewState.value = ""
+                            statusMessage.value = null
+                            elapsedSecsState.longValue = 0L
+                            lastDictationState.value = null
+                        },
+                        onDismissKeyboard = { requestHideSelf(0) },
                         onMicTap = { handleMicToggle() },
                         onToggleDeckMode = {
                             deckModeState.value = if (deckModeState.value == DeckMode.VOICE) DeckMode.TYPING else DeckMode.VOICE
@@ -363,9 +407,11 @@ class BulbulInputMethodService : InputMethodService(),
                         },
                         onContextModeSelected = { modeId ->
                             activeContextModeId.longValue = modeId
+                            BulbulConfig.setActiveContextModeId(this@BulbulInputMethodService, modeId)
                         },
                         onLanguageSelected = { lang ->
                             activeLanguage.value = lang
+                            BulbulConfig.setLanguage(this@BulbulInputMethodService, lang)
                         },
                         onSttProviderSelected = { provider ->
                             if (provider != "cloud") {
@@ -374,11 +420,16 @@ class BulbulInputMethodService : InputMethodService(),
                                     withContext(Dispatchers.Main) {
                                         if (installed) {
                                             activeSttProvider.value = provider
+                                            BulbulConfig.setSttProvider(this@BulbulInputMethodService, provider)
+                                            serviceScope.launch(Dispatchers.IO) {
+                                                BulbulBridge.safePrewarmLocalModel("bn")
+                                            }
                                         } else {
                                             activeSttProvider.value = "cloud"
+                                            BulbulConfig.setSttProvider(this@BulbulInputMethodService, "cloud")
                                             Toast.makeText(
                                                 this@BulbulInputMethodService,
-                                                "Download Bengali TinyASR model in app Settings first.",
+                                                "Download Bengali TinyASR model in app Settings → Local Models first.",
                                                 Toast.LENGTH_SHORT
                                             ).show()
                                         }
@@ -386,13 +437,16 @@ class BulbulInputMethodService : InputMethodService(),
                                 }
                             } else {
                                 activeSttProvider.value = "cloud"
+                                BulbulConfig.setSttProvider(this@BulbulInputMethodService, "cloud")
                                 serviceScope.launch(Dispatchers.IO) {
                                     BulbulBridge.safeUnloadLocalModel()
                                 }
                             }
                         },
                         onPhase1ModeToggle = {
-                            phase1ModeState.value = if (phase1ModeState.value == "smart") "verbatim" else "smart"
+                            val next = if (phase1ModeState.value == "smart") "verbatim" else "smart"
+                            phase1ModeState.value = next
+                            BulbulConfig.setPhase1Mode(this@BulbulInputMethodService, next)
                         },
                         onVocabToggle = {
                             vocabEnabledState.value = !vocabEnabledState.value
@@ -452,10 +506,16 @@ class BulbulInputMethodService : InputMethodService(),
         }
     }
 
+    private fun effectiveSttProvider(): String {
+        val mode = contextModesState.value.find { it.id == activeContextModeId.longValue }
+        val modeProv = mode?.sttProvider?.trim().orEmpty()
+        return if (modeProv.isNotEmpty() && modeProv != "auto") modeProv else activeSttProvider.value
+    }
+
     private fun startRecording() {
         if (ContextCompat.checkSelfPermission(this, Manifest.permission.RECORD_AUDIO) !=
             PackageManager.PERMISSION_GRANTED) {
-            Toast.makeText(this, "Microphone permission required for Bulbul", Toast.LENGTH_SHORT).show()
+            Toast.makeText(this, "Microphone permission required for Swaralipi", Toast.LENGTH_SHORT).show()
             val intent = Intent(this, MainActivity::class.java).apply {
                 flags = Intent.FLAG_ACTIVITY_NEW_TASK
             }
@@ -464,19 +524,83 @@ class BulbulInputMethodService : InputMethodService(),
         }
 
         val r = recorder ?: return
-        val started = r.start()
+        val effStt = effectiveSttProvider()
+        val isLocal = effStt == "tinyasr" || effStt == "tinyasr_hybrid"
+        val wantLive = isLocal && BulbulConfig.androidLiveTyping(this) && selectedTextState.value.isBlank()
+
+        if (isLocal) {
+            serviceScope.launch(Dispatchers.IO) {
+                val installed = BulbulBridge.isLocalModelInstalled("bn")
+                withContext(Dispatchers.Main) {
+                    if (!installed) {
+                        statusMessage.value = "TinyASR bn model not installed"
+                        Toast.makeText(
+                            this@BulbulInputMethodService,
+                            "TinyASR বাংলা মডেল ডাউনলোড করা নেই — Settings → Local Models থেকে ডাউনলোড করুন।",
+                            Toast.LENGTH_LONG
+                        ).show()
+                    } else {
+                        beginRecordingInternal(r, wantLive)
+                    }
+                }
+            }
+        } else {
+            beginRecordingInternal(r, false)
+        }
+    }
+
+    private fun beginRecordingInternal(r: AudioRecorder, enableLiveStream: Boolean) {
+        livePreviewState.value = ""
+        elapsedSecsState.longValue = 0L
+        liveStreamingActive = false
+
+        var chunkCallback: ((ByteArray) -> Unit)? = null
+        if (enableLiveStream) {
+            val lang = activeLanguage.value.let { if (it == "auto") "bn" else it }
+            val channel = Channel<ByteArray>(capacity = Channel.UNLIMITED)
+            liveChunkChannel = channel
+            liveStreamingActive = true
+            chunkCallback = { bytes -> channel.trySend(bytes) }
+            liveWorkerJob = serviceScope.launch(Dispatchers.IO) {
+                val ok = BulbulBridge.safeStartLiveLocalSession(lang, emptyList())
+                if (!ok) {
+                    liveStreamingActive = false
+                    return@launch
+                }
+                for (chunk in channel) {
+                    val preview = BulbulBridge.safePushLiveAudioChunk(chunk, AudioRecorder.SAMPLE_RATE_HZ)
+                    if (preview.isNotBlank()) {
+                        withContext(Dispatchers.Main) {
+                            livePreviewState.value = preview
+                            if (keyboardState.value == VoiceKeyboardState.RECORDING) {
+                                currentInputConnection?.setComposingText(preview, 1)
+                            }
+                        }
+                    }
+                }
+            }
+        }
+
+        val started = r.start(chunkCallback)
         if (started) {
             keyboardState.value = VoiceKeyboardState.RECORDING
             val sel = selectedTextState.value
-            statusMessage.value = if (sel.isNotBlank()) "Speak command for selection..." else "Listening..."
+            statusMessage.value = if (sel.isNotBlank()) "Speak command for selection…" else "Tap to stop and process"
             serviceScope.launch {
+                val startMs = System.currentTimeMillis()
                 while (keyboardState.value == VoiceKeyboardState.RECORDING) {
                     audioAmplitudeState.floatValue = recorder?.amplitude ?: 0f
+                    elapsedSecsState.longValue = (System.currentTimeMillis() - startMs) / 1000L
                     delay(50)
                 }
                 audioAmplitudeState.floatValue = 0f
             }
         } else {
+            liveChunkChannel?.close()
+            liveChunkChannel = null
+            liveWorkerJob?.cancel()
+            liveWorkerJob = null
+            liveStreamingActive = false
             statusMessage.value = "Could not start mic"
             Toast.makeText(this, "Microphone unavailable", Toast.LENGTH_SHORT).show()
         }
@@ -486,7 +610,7 @@ class BulbulInputMethodService : InputMethodService(),
         val r = recorder ?: return
         keyboardState.value = VoiceKeyboardState.PROCESSING
         audioAmplitudeState.floatValue = 0f
-        statusMessage.value = "Polishing with AI..."
+        statusMessage.value = "Cleaning up your transcript"
 
         val selected = selectedTextState.value
         val lang = activeLanguage.value
@@ -495,8 +619,13 @@ class BulbulInputMethodService : InputMethodService(),
         val p1 = phase1ModeState.value
         val vEnabled = vocabEnabledState.value
         val vId = activeVocabProfileIdState.value
+        val wasLive = liveStreamingActive
+        val ch = liveChunkChannel
+        val worker = liveWorkerJob
+        liveChunkChannel = null
+        liveWorkerJob = null
+        liveStreamingActive = false
 
-        // Resolve Phase 2 overrides
         var p2Enabled: Boolean? = null
         var p2Prov: String? = null
         var p2Model: String? = null
@@ -505,49 +634,70 @@ class BulbulInputMethodService : InputMethodService(),
             "gemini-flash" -> {
                 p2Enabled = true
                 p2Prov = "gemini"
-                p2Model = "gemini-2.5-flash"
+                p2Model = "gemini-3.8-flash"
             }
-            "gemini-pro" -> {
+            "gemini-hydrogen" -> {
                 p2Enabled = true
                 p2Prov = "gemini"
-                p2Model = "gemini-2.5-pro"
+                p2Model = "gemini-4-hydrogen"
             }
             "groq" -> {
                 p2Enabled = true
                 p2Prov = "groq"
-                p2Model = "llama-3.3-70b-versatile"
+                p2Model = "openai/gpt-oss-120b"
+            }
+            "cerebras" -> {
+                p2Enabled = true
+                p2Prov = "cerebras"
+                p2Model = BulbulConfig.cerebrasModel(this)
             }
             else -> {}
         }
 
-        val options = ProcessAudioOptions(
-            language = lang,
-            contextModeId = modeId,
-            phase1Mode = p1,
-            vocabEnabled = vEnabled,
-            vocabProfileId = vId,
-            phase2Enabled = p2Enabled,
-            phase2Provider = p2Prov,
-            phase2Model = p2Model,
-            selectedText = if (selected.isNotBlank()) selected else null,
-            sttProvider = sttProv
-        )
-
         serviceScope.launch {
+            val durMs = r.elapsedMs()
+            val peak = r.peakAmplitude
             val pcm = withContext(Dispatchers.IO) {
                 r.stopRawPcm()
             }
 
-            if (pcm == null || pcm.isEmpty()) {
+            // Finish any active TinyASR live streaming session cleanly (zero double-transcription).
+            var preTranscribed = ""
+            if (wasLive) {
+                ch?.close()
+                withContext(Dispatchers.IO) {
+                    worker?.join()
+                    preTranscribed = BulbulBridge.safeFinishLiveLocalSession()
+                }
+            }
+
+            if ((pcm == null || pcm.isEmpty() || durMs < 350L || peak < 0.008f) && preTranscribed.isBlank()) {
+                currentInputConnection?.finishComposingText()
                 keyboardState.value = VoiceKeyboardState.IDLE
-                statusMessage.value = "No audio detected"
+                statusMessage.value = "Too short or silent — try again"
                 return@launch
             }
+
+            val options = ProcessAudioOptions(
+                language = lang,
+                contextModeId = modeId,
+                phase1Mode = p1,
+                vocabEnabled = vEnabled,
+                vocabProfileId = vId,
+                phase2Enabled = p2Enabled,
+                phase2Provider = p2Prov,
+                phase2Model = p2Model,
+                selectedText = if (selected.isNotBlank()) selected else null,
+                sttProvider = sttProv,
+                preTranscribedText = preTranscribed.ifBlank { null },
+                appPkg = currentInputEditorInfo?.packageName ?: "android.ime",
+                appName = "Swaralipi Keyboard"
+            )
 
             val resJson = withContext(Dispatchers.IO) {
                 try {
                     BulbulBridge.processVoiceAudioWithOptions(
-                        pcm,
+                        pcm ?: ByteArray(0),
                         AudioRecorder.SAMPLE_RATE_HZ,
                         options.toJson()
                     )
@@ -560,10 +710,17 @@ class BulbulInputMethodService : InputMethodService(),
             val result = ProcessAudioResult.fromJson(resJson)
 
             if (result.activeText.isNotBlank()) {
-                currentInputConnection?.commitText(result.activeText, 1)
+                val ic = currentInputConnection
+                if (wasLive) {
+                    // Replace live composing span atomically in one step (no word-by-word backspace!).
+                    ic?.setComposingText(result.activeText, 1)
+                    ic?.finishComposingText()
+                } else {
+                    ic?.commitText(result.activeText, 1)
+                }
+                livePreviewState.value = result.activeText
                 statusMessage.value = null
 
-                // Store for contextual magic bar
                 lastDictationState.value = LastDictationInfo(
                     recordingId = result.recordingId,
                     phase1RawText = result.phase1RawText,
@@ -573,8 +730,10 @@ class BulbulInputMethodService : InputMethodService(),
                     lastInsertedLength = result.activeText.length
                 )
             } else {
-                statusMessage.value = "No speech detected (or check API keys)"
-                Toast.makeText(this@BulbulInputMethodService, "Bulbul: কোনো কথা বোঝা যায়নি বা API Key চেক করুন", Toast.LENGTH_SHORT).show()
+                currentInputConnection?.finishComposingText()
+                val errMsg = result.error.ifBlank { "No speech detected (or check API keys)" }
+                statusMessage.value = errMsg
+                Toast.makeText(this@BulbulInputMethodService, "Swaralipi: $errMsg", Toast.LENGTH_LONG).show()
             }
 
             keyboardState.value = VoiceKeyboardState.IDLE
@@ -587,7 +746,7 @@ class BulbulInputMethodService : InputMethodService(),
         if (selected.isBlank()) return
 
         keyboardState.value = VoiceKeyboardState.PROCESSING
-        statusMessage.value = "Transforming with AI..."
+        statusMessage.value = "Transforming with AI…"
 
         serviceScope.launch {
             val transformed = withContext(Dispatchers.IO) {
@@ -601,6 +760,7 @@ class BulbulInputMethodService : InputMethodService(),
 
             if (transformed.isNotBlank()) {
                 currentInputConnection?.commitText(transformed, 1)
+                livePreviewState.value = transformed
                 statusMessage.value = null
             } else {
                 statusMessage.value = "Transform failed"
@@ -611,9 +771,22 @@ class BulbulInputMethodService : InputMethodService(),
         }
     }
 
+    private fun replaceLastInsertedSafely(last: LastDictationInfo, nextText: String): Boolean {
+        val ic = currentInputConnection ?: return false
+        val before = ic.getTextBeforeCursor(last.lastInsertedLength, 0)?.toString().orEmpty()
+        if (before != last.currentActiveText) {
+            Toast.makeText(this, "Cursor moved — copied replacement to clipboard instead.", Toast.LENGTH_SHORT).show()
+            val cm = getSystemService(Context.CLIPBOARD_SERVICE) as? android.content.ClipboardManager
+            cm?.setPrimaryClip(android.content.ClipData.newPlainText("Swaralipi", nextText))
+            return false
+        }
+        ic.deleteSurroundingText(last.lastInsertedLength, 0)
+        ic.commitText(nextText, 1)
+        return true
+    }
+
     private fun handleSwitchMagicBar() {
         val last = lastDictationState.value ?: return
-        val ic = currentInputConnection ?: return
 
         val nextText = if (last.currentActiveText == last.phase2ProcessedText && last.phase1RawText.isNotBlank()) {
             last.phase1RawText
@@ -623,20 +796,19 @@ class BulbulInputMethodService : InputMethodService(),
             return
         }
 
-        ic.deleteSurroundingText(last.lastInsertedLength, 0)
-        ic.commitText(nextText, 1)
-
-        last.currentActiveText = nextText
-        last.lastInsertedLength = nextText.length
-        lastDictationState.value = last.copy()
+        if (replaceLastInsertedSafely(last, nextText)) {
+            last.currentActiveText = nextText
+            last.lastInsertedLength = nextText.length
+            livePreviewState.value = nextText
+            lastDictationState.value = last.copy()
+        }
     }
 
     private fun handleRetryMagicBar(modeId: Long, provider: String?, model: String?) {
         val last = lastDictationState.value ?: return
-        val ic = currentInputConnection ?: return
 
         keyboardState.value = VoiceKeyboardState.PROCESSING
-        statusMessage.value = "Re-trying with $model..."
+        statusMessage.value = "Re-trying with ${model ?: provider ?: "AI"}…"
 
         serviceScope.launch {
             val newText = withContext(Dispatchers.IO) {
@@ -656,13 +828,13 @@ class BulbulInputMethodService : InputMethodService(),
             }
 
             if (newText.isNotBlank()) {
-                ic.deleteSurroundingText(last.lastInsertedLength, 0)
-                ic.commitText(newText, 1)
-
-                last.currentActiveText = newText
-                last.phase2ProcessedText = newText
-                last.lastInsertedLength = newText.length
-                lastDictationState.value = last.copy()
+                if (replaceLastInsertedSafely(last, newText)) {
+                    last.currentActiveText = newText
+                    last.phase2ProcessedText = newText
+                    last.lastInsertedLength = newText.length
+                    livePreviewState.value = newText
+                    lastDictationState.value = last.copy()
+                }
                 statusMessage.value = null
             } else {
                 statusMessage.value = "Re-try failed"
@@ -725,11 +897,23 @@ class BulbulInputMethodService : InputMethodService(),
     }
 
     private fun cancelRecording() {
+        liveChunkChannel?.close()
+        liveChunkChannel = null
+        liveWorkerJob?.cancel()
+        liveWorkerJob = null
+        if (liveStreamingActive) {
+            liveStreamingActive = false
+            serviceScope.launch(Dispatchers.IO) {
+                BulbulBridge.safeCancelLiveLocalSession()
+            }
+            currentInputConnection?.finishComposingText()
+        }
         try {
-            recorder?.stopRawPcm()
+            recorder?.cancel()
         } catch (_: Throwable) {}
         keyboardState.value = VoiceKeyboardState.IDLE
         audioAmplitudeState.floatValue = 0f
+        elapsedSecsState.longValue = 0L
         statusMessage.value = null
     }
 
@@ -792,32 +976,94 @@ class BulbulInputMethodService : InputMethodService(),
 // Compose Keyboard UI
 // ─────────────────────────────────────────────────────────────────────────────
 
+// ─────────────────────────────────────────────────────────────────────────────
+// Swaralipi v0 Design System Palette (D:\Software Projects\swaralipi-keyboard-design)
+// ─────────────────────────────────────────────────────────────────────────────
+
+private data class SwaralipiPalette(
+    val bg: Color,
+    val panel: Color,
+    val previewBg: Color,
+    val border: Color,
+    val key: Color,
+    val outerDeck: Color,
+    val navBg: Color,
+    val ink: Color,
+    val muted: Color,
+    val accent: Color,
+    val activeBg: Color,
+    val activeInk: Color,
+    val recording: Color,
+    val processing: Color,
+    val waveBar: Color
+)
+
+private val DarkSwaralipi = SwaralipiPalette(
+    bg = Color(0xFF1D1D20),
+    panel = Color(0xFF29292D),
+    previewBg = Color(0xFF252528),
+    border = Color(0xFF3A393D),
+    key = Color(0xFF36363B),
+    outerDeck = Color(0xFF171719),
+    navBg = Color(0xFF111114),
+    ink = Color(0xFFF7F3EE),
+    muted = Color(0xFF9D9894),
+    accent = Color(0xFFD7835D),
+    activeBg = Color(0xFF433338),
+    activeInk = Color(0xFFD7835D),
+    recording = Color(0xFFB64F40),
+    processing = Color(0xFF80635A),
+    waveBar = Color(0xFFAD6450)
+)
+
+private val LightSwaralipi = SwaralipiPalette(
+    bg = Color(0xFFF8F5F1),
+    panel = Color(0xFFFFFFFF),
+    previewBg = Color(0xFFFFFDFB),
+    border = Color(0xFFE0DAD3),
+    key = Color(0xFFFFFDFB),
+    outerDeck = Color(0xFFE5E0DA),
+    navBg = Color(0xFFD7D1CB),
+    ink = Color(0xFF2C2927),
+    muted = Color(0xFF6B6560),
+    accent = Color(0xFFD7835D),
+    activeBg = Color(0xFFF3DDD4),
+    activeInk = Color(0xFFA9583D),
+    recording = Color(0xFFB64F40),
+    processing = Color(0xFF80635A),
+    waveBar = Color(0xFFAD6450)
+)
+
 @Composable
-fun BulbulKeyboardTheme(content: @Composable () -> Unit) {
-    val dark = isSystemInDarkTheme()
+fun BulbulKeyboardTheme(dark: Boolean = true, content: @Composable () -> Unit) {
+    val p = if (dark) DarkSwaralipi else LightSwaralipi
     val colorScheme = if (dark) {
         darkColorScheme(
-            primary = Color(0xFF6366F1),
+            primary = p.accent,
             onPrimary = Color.White,
-            primaryContainer = Color(0xFF312E81),
-            onPrimaryContainer = Color(0xFFE0E7FF),
-            surface = Color(0xFF0F172A),
-            onSurface = Color(0xFFF8FAFC),
-            surfaceVariant = Color(0xFF1E293B),
-            onSurfaceVariant = Color(0xFF94A3B8),
-            error = Color(0xFFEF4444)
+            primaryContainer = p.activeBg,
+            onPrimaryContainer = p.activeInk,
+            secondaryContainer = p.activeBg,
+            onSecondaryContainer = p.activeInk,
+            surface = p.bg,
+            onSurface = p.ink,
+            surfaceVariant = p.panel,
+            onSurfaceVariant = p.muted,
+            error = p.recording
         )
     } else {
         lightColorScheme(
-            primary = Color(0xFF4F46E5),
+            primary = p.accent,
             onPrimary = Color.White,
-            primaryContainer = Color(0xFFEEF2FF),
-            onPrimaryContainer = Color(0xFF312E81),
-            surface = Color(0xFFFFFFFF),
-            onSurface = Color(0xFF0F172A),
-            surfaceVariant = Color(0xFFF1F5F9),
-            onSurfaceVariant = Color(0xFF64748B),
-            error = Color(0xFFDC2626)
+            primaryContainer = p.activeBg,
+            onPrimaryContainer = p.activeInk,
+            secondaryContainer = p.activeBg,
+            onSecondaryContainer = p.activeInk,
+            surface = p.bg,
+            onSurface = p.ink,
+            surfaceVariant = p.panel,
+            onSurfaceVariant = p.muted,
+            error = p.recording
         )
     }
 
@@ -826,9 +1072,12 @@ fun BulbulKeyboardTheme(content: @Composable () -> Unit) {
 
 @Composable
 fun BulbulKeyboardScreen(
+    darkTheme: Boolean,
     state: VoiceKeyboardState,
     deckMode: DeckMode,
     audioAmplitude: Float,
+    elapsedSecs: Long,
+    livePreviewText: String,
     contextModeId: Long,
     language: String,
     sttProvider: String,
@@ -843,6 +1092,10 @@ fun BulbulKeyboardScreen(
     recentRecordings: List<HistoryItem>,
     vocabProfiles: List<VocabProfileItem>,
     contextModes: List<ContextModeItem>,
+    onToggleTheme: () -> Unit,
+    onCopyPreview: () -> Unit,
+    onResetPreview: () -> Unit,
+    onDismissKeyboard: () -> Unit,
     onMicTap: () -> Unit,
     onToggleDeckMode: () -> Unit,
     onCharTap: (String) -> Unit,
@@ -869,117 +1122,380 @@ fun BulbulKeyboardScreen(
     onSwitchKeyboard: () -> Unit,
     onOpenSettings: () -> Unit
 ) {
+    val p = if (darkTheme) DarkSwaralipi else LightSwaralipi
+
     Surface(
         modifier = Modifier
             .fillMaxWidth()
             .navigationBarsPadding(),
-        color = MaterialTheme.colorScheme.surface,
-        tonalElevation = 6.dp
+        color = p.bg
     ) {
         Column(
-            modifier = Modifier
-                .fillMaxWidth()
-                .padding(horizontal = 8.dp, vertical = 5.dp),
+            modifier = Modifier.fillMaxWidth(),
             verticalArrangement = Arrangement.Top,
             horizontalAlignment = Alignment.CenterHorizontally
         ) {
-            // Milestone 5 + FlorisBoard: Full Live Control Ribbon with Deck Switcher
-            LiveControlRibbon(
-                deckMode = deckMode,
-                onToggleDeckMode = onToggleDeckMode,
-                contextModeId = contextModeId,
-                language = language,
-                sttProvider = sttProvider,
-                phase1Mode = phase1Mode,
-                vocabEnabled = vocabEnabled,
-                activeVocabProfileId = activeVocabProfileId,
-                phase2Override = phase2Override,
-                vocabProfiles = vocabProfiles,
-                contextModes = contextModes,
-                onContextModeSelected = onContextModeSelected,
-                onLanguageSelected = onLanguageSelected,
-                onSttProviderSelected = onSttProviderSelected,
-                onPhase1ModeToggle = onPhase1ModeToggle,
-                onVocabToggle = onVocabToggle,
-                onVocabProfileSelected = onVocabProfileSelected,
-                onPhase2OverrideSelected = onPhase2OverrideSelected,
-                onToggleHistoryDrawer = onToggleHistoryDrawer
-            )
-
             if (showHistoryDrawer) {
-                // Mini History Drawer View
-                MiniHistoryDrawer(
-                    recordings = recentRecordings,
-                    onItemClick = onHistoryItemClicked,
-                    onClose = onToggleHistoryDrawer
-                )
+                Column(modifier = Modifier.padding(horizontal = 10.dp, vertical = 8.dp)) {
+                    MiniHistoryDrawer(
+                        recordings = recentRecordings,
+                        onItemClick = onHistoryItemClicked,
+                        onClose = onToggleHistoryDrawer
+                    )
+                }
             } else if (deckMode == DeckMode.VOICE) {
-                // Deck A: Voice Dictation & AI Command Deck
-                if (selectedText.isNotBlank()) {
-                    SelectionActionBar(
-                        selectedText = selectedText,
-                        onTransform = onTransformSelection
+                // ── Header: Swaralipi · Voice keyboard ──
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 12.dp, vertical = 8.dp),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Row(
+                        horizontalArrangement = Arrangement.spacedBy(9.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        // Terracotta rounded wave mark
+                        Box(
+                            modifier = Modifier
+                                .size(30.dp)
+                                .clip(RoundedCornerShape(9.dp))
+                                .background(p.accent),
+                            contentAlignment = Alignment.Center
+                        ) {
+                            Row(
+                                horizontalArrangement = Arrangement.spacedBy(2.dp),
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                listOf(7, 13, 10, 15, 8).forEach { h ->
+                                    Box(
+                                        modifier = Modifier
+                                            .width(2.2.dp)
+                                            .height(h.dp)
+                                            .clip(RoundedCornerShape(2.dp))
+                                            .background(Color.White)
+                                    )
+                                }
+                            }
+                        }
+                        Column {
+                            Text("Swaralipi", color = p.ink, fontSize = 14.sp, fontWeight = FontWeight.Bold)
+                            Text("Voice keyboard", color = p.muted, fontSize = 9.sp)
+                        }
+                    }
+
+                    Row(
+                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        SwaralipiHeaderIconButton(p, label = if (darkTheme) "☀" else "☾", onClick = onToggleTheme)
+                        SwaralipiHeaderIconButton(p, label = "🕒", onClick = onToggleHistoryDrawer)
+                        SwaralipiHeaderIconButton(p, label = "⌨", onClick = onToggleDeckMode)
+                    }
+                }
+
+                // ── VOICE INPUT Live Preview Card ──
+                val previewContent = when {
+                    livePreviewText.isNotBlank() -> livePreviewText
+                    selectedText.isNotBlank() -> "Selected: ${selectedText.take(64)}"
+                    statusMessage != null && state == VoiceKeyboardState.IDLE -> statusMessage
+                    state == VoiceKeyboardState.RECORDING -> "শুনছি… আপনার কথা এখানে লেখা হবে"
+                    state == VoiceKeyboardState.PROCESSING -> "প্রসেস হচ্ছে…"
+                    else -> "আপনার কথা এখানে লেখা হবে"
+                }
+                val cursorTransition = rememberInfiniteTransition(label = "cursorBlink")
+                val cursorAlpha by cursorTransition.animateFloat(
+                    initialValue = 1f,
+                    targetValue = 0f,
+                    animationSpec = infiniteRepeatable(
+                        animation = tween(550, easing = FastOutSlowInEasing),
+                        repeatMode = RepeatMode.Reverse
+                    ),
+                    label = "cursorAlpha"
+                )
+                Box(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 12.dp)
+                        .clip(RoundedCornerShape(14.dp))
+                        .background(p.previewBg)
+                        .border(1.dp, p.border, RoundedCornerShape(14.dp))
+                        .padding(horizontal = 13.dp, vertical = 10.dp)
+                ) {
+                    Column {
+                        Text(
+                            text = if (selectedText.isNotBlank()) "VOICE EDIT SELECTION" else "VOICE INPUT",
+                            color = p.accent,
+                            fontSize = 8.sp,
+                            fontWeight = FontWeight.ExtraBold,
+                            letterSpacing = 1.2.sp
+                        )
+                        Spacer(modifier = Modifier.height(4.dp))
+                        Row(verticalAlignment = Alignment.CenterVertically) {
+                            Text(
+                                text = previewContent,
+                                color = if (livePreviewText.isNotBlank()) p.ink else p.muted,
+                                fontSize = 14.sp,
+                                maxLines = 2,
+                                overflow = TextOverflow.Ellipsis,
+                                modifier = Modifier.weight(1f, fill = false)
+                            )
+                            Spacer(modifier = Modifier.width(3.dp))
+                            Box(
+                                modifier = Modifier
+                                    .width(1.5.dp)
+                                    .height(15.dp)
+                                    .background(p.accent.copy(alpha = if (state == VoiceKeyboardState.RECORDING) cursorAlpha else 0.7f))
+                            )
+                        }
+                    }
+                }
+
+                // ── Persistent Control Ribbon (Mode, Language, Engine, P2, Vocab) ──
+                Box(modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp)) {
+                    LiveControlRibbon(
+                        deckMode = deckMode,
+                        onToggleDeckMode = onToggleDeckMode,
+                        contextModeId = contextModeId,
+                        language = language,
+                        sttProvider = sttProvider,
+                        phase1Mode = phase1Mode,
+                        vocabEnabled = vocabEnabled,
+                        activeVocabProfileId = activeVocabProfileId,
+                        phase2Override = phase2Override,
+                        vocabProfiles = vocabProfiles,
+                        contextModes = contextModes,
+                        onContextModeSelected = onContextModeSelected,
+                        onLanguageSelected = onLanguageSelected,
+                        onSttProviderSelected = onSttProviderSelected,
+                        onPhase1ModeToggle = onPhase1ModeToggle,
+                        onVocabToggle = onVocabToggle,
+                        onVocabProfileSelected = onVocabProfileSelected,
+                        onPhase2OverrideSelected = onPhase2OverrideSelected,
+                        onToggleHistoryDrawer = onToggleHistoryDrawer
                     )
                 }
 
-                Spacer(modifier = Modifier.height(4.dp))
+                // ── SMART | VERBATIM Switch + Timer / Status ──
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 12.dp, vertical = 2.dp),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Row(
+                        modifier = Modifier
+                            .clip(RoundedCornerShape(8.dp))
+                            .background(p.navBg)
+                            .padding(3.dp),
+                        horizontalArrangement = Arrangement.spacedBy(3.dp)
+                    ) {
+                        val smartSelected = phase1Mode == "smart"
+                        Box(
+                            modifier = Modifier
+                                .clip(RoundedCornerShape(6.dp))
+                                .background(if (smartSelected) p.activeBg else Color.Transparent)
+                                .clickable { if (!smartSelected) onPhase1ModeToggle() }
+                                .padding(horizontal = 10.dp, vertical = 5.dp)
+                        ) {
+                            Text(
+                                "SMART",
+                                fontSize = 9.sp,
+                                fontWeight = FontWeight.ExtraBold,
+                                color = if (smartSelected) p.activeInk else p.muted
+                            )
+                        }
+                        Box(
+                            modifier = Modifier
+                                .clip(RoundedCornerShape(6.dp))
+                                .background(if (!smartSelected) p.activeBg else Color.Transparent)
+                                .clickable { if (smartSelected) onPhase1ModeToggle() }
+                                .padding(horizontal = 10.dp, vertical = 5.dp)
+                        ) {
+                            Text(
+                                "VERBATIM",
+                                fontSize = 9.sp,
+                                fontWeight = FontWeight.ExtraBold,
+                                color = if (!smartSelected) p.activeInk else p.muted
+                            )
+                        }
+                    }
 
-                // Center Dictation Hero Button with live reactive audio waveform ripple
+                    val mins = elapsedSecs / 60L
+                    val secs = elapsedSecs % 60L
+                    val rightLabel = when (state) {
+                        VoiceKeyboardState.PROCESSING -> "Processing"
+                        VoiceKeyboardState.RECORDING -> String.format("%02d:%02d", mins, secs)
+                        VoiceKeyboardState.IDLE -> "Ready"
+                    }
+                    Text(
+                        text = rightLabel,
+                        fontSize = 10.sp,
+                        fontWeight = FontWeight.SemiBold,
+                        color = if (state == VoiceKeyboardState.IDLE) p.muted else p.accent
+                    )
+                }
+
+                // ── Dynamic Selection Bar ──
+                if (selectedText.isNotBlank()) {
+                    Box(modifier = Modifier.padding(horizontal = 10.dp)) {
+                        SelectionActionBar(
+                            selectedText = selectedText,
+                            onTransform = onTransformSelection
+                        )
+                    }
+                }
+
+                // ── Center Voice Hero Panel (13 animated wave bars + 66dp terracotta mic) ──
                 VoiceHeroButton(
+                    palette = p,
                     state = state,
                     statusMessage = statusMessage,
                     audioAmplitude = audioAmplitude,
                     onMicTap = onMicTap
                 )
 
-                // Milestone 5: Post-Dictation Contextual Magic Bar
+                // ── Post-Dictation Contextual Magic Bar ──
                 if (lastDictation != null) {
-                    PostDictationMagicBar(
-                        last = lastDictation,
-                        contextModes = contextModes,
-                        onSwitch = onSwitchMagicBar,
-                        onRetry = onRetryMagicBar,
-                        onDismiss = onDismissMagicBar
-                    )
+                    Box(modifier = Modifier.padding(horizontal = 10.dp)) {
+                        PostDictationMagicBar(
+                            last = lastDictation,
+                            contextModes = contextModes,
+                            onSwitch = onSwitchMagicBar,
+                            onRetry = onRetryMagicBar,
+                            onDismiss = onDismissMagicBar
+                        )
+                    }
                 }
 
-                // Macro Editing Row
-                MacroEditingRow(onMacroAction = onMacroAction)
-
-                // Bilingual Punctuation Row
-                BilingualPunctuationRow(onPunctuationTap = onPunctuationTap)
-
-                Spacer(modifier = Modifier.height(4.dp))
-
-                // Bottom Utilities Bar with Swipe Spacebar & Keyboard Switch
-                KeyboardBottomBar(
-                    onSpace = onSpace,
-                    onBackspace = onBackspace,
-                    onAction = onAction,
-                    onCursorMoveLeft = onCursorMoveLeft,
-                    onCursorMoveRight = onCursorMoveRight,
-                    onSwitchKeyboard = onSwitchKeyboard,
-                    onOpenSettings = onOpenSettings,
-                    onSwitchToTyping = onToggleDeckMode
-                )
-            } else {
-                // Deck B: FlorisBoard-Inspired Full Virtual Typing Deck (QWERTY / Bengali / NumSymbols)
-                TypingDeckView(
-                    onCharTap = onCharTap,
-                    onSpace = onSpace,
-                    onBackspace = onBackspace,
-                    onAction = onAction,
-                    onCursorMoveLeft = onCursorMoveLeft,
-                    onCursorMoveRight = onCursorMoveRight,
-                    onSwitchKeyboard = onSwitchKeyboard,
-                    onVoiceTap = {
-                        onToggleDeckMode()
-                        if (state == VoiceKeyboardState.IDLE) {
-                            onMicTap()
-                        }
+                // ── Bottom Rounded Option Deck & Navigation Bar (from v0 design) ──
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .background(p.outerDeck)
+                        .padding(start = 8.dp, end = 8.dp, top = 7.dp, bottom = 0.dp),
+                    verticalArrangement = Arrangement.spacedBy(5.dp)
+                ) {
+                    BilingualPunctuationRow(onPunctuationTap = onPunctuationTap)
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(5.dp)
+                    ) {
+                        SwaralipiOptionKey(p, modifier = Modifier.weight(1f), icon = "📋", label = "Copy", onClick = onCopyPreview)
+                        SwaralipiOptionKey(p, modifier = Modifier.weight(1f), icon = "↺", label = "Reset", onClick = onResetPreview)
+                        SwaralipiOptionKey(p, modifier = Modifier.weight(1f), icon = "⌫", label = "Erase", onClick = onBackspace)
+                        SwaralipiOptionKey(p, modifier = Modifier.weight(1f), icon = "⚙", label = "Settings", onClick = onOpenSettings)
+                        SwaralipiOptionKey(p, modifier = Modifier.weight(1f), icon = "🌐", label = "IME", onClick = onSwitchKeyboard)
                     }
-                )
+                    KeyboardBottomBar(
+                        onSpace = onSpace,
+                        onBackspace = onBackspace,
+                        onAction = onAction,
+                        onCursorMoveLeft = onCursorMoveLeft,
+                        onCursorMoveRight = onCursorMoveRight,
+                        onSwitchKeyboard = onSwitchKeyboard,
+                        onOpenSettings = onOpenSettings,
+                        onSwitchToTyping = onToggleDeckMode
+                    )
+                    // Dismiss pill nav bar
+                    Box(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .height(34.dp)
+                            .background(p.navBg)
+                            .clickable { onDismissKeyboard() },
+                        contentAlignment = Alignment.Center
+                    ) {
+                        Box(
+                            modifier = Modifier
+                                .width(64.dp)
+                                .height(4.dp)
+                                .clip(RoundedCornerShape(4.dp))
+                                .background(p.muted.copy(alpha = 0.55f))
+                        )
+                    }
+                }
+            } else {
+                // Deck B: Full Virtual Typing Deck (harmonized with Swaralipi palette)
+                Column(modifier = Modifier.padding(horizontal = 8.dp, vertical = 5.dp)) {
+                    LiveControlRibbon(
+                        deckMode = deckMode,
+                        onToggleDeckMode = onToggleDeckMode,
+                        contextModeId = contextModeId,
+                        language = language,
+                        sttProvider = sttProvider,
+                        phase1Mode = phase1Mode,
+                        vocabEnabled = vocabEnabled,
+                        activeVocabProfileId = activeVocabProfileId,
+                        phase2Override = phase2Override,
+                        vocabProfiles = vocabProfiles,
+                        contextModes = contextModes,
+                        onContextModeSelected = onContextModeSelected,
+                        onLanguageSelected = onLanguageSelected,
+                        onSttProviderSelected = onSttProviderSelected,
+                        onPhase1ModeToggle = onPhase1ModeToggle,
+                        onVocabToggle = onVocabToggle,
+                        onVocabProfileSelected = onVocabProfileSelected,
+                        onPhase2OverrideSelected = onPhase2OverrideSelected,
+                        onToggleHistoryDrawer = onToggleHistoryDrawer
+                    )
+                    TypingDeckView(
+                        onCharTap = onCharTap,
+                        onSpace = onSpace,
+                        onBackspace = onBackspace,
+                        onAction = onAction,
+                        onCursorMoveLeft = onCursorMoveLeft,
+                        onCursorMoveRight = onCursorMoveRight,
+                        onSwitchKeyboard = onSwitchKeyboard,
+                        onVoiceTap = {
+                            onToggleDeckMode()
+                            if (state == VoiceKeyboardState.IDLE) {
+                                onMicTap()
+                            }
+                        }
+                    )
+                }
             }
+        }
+    }
+}
+
+@Composable
+private fun SwaralipiHeaderIconButton(p: SwaralipiPalette, label: String, onClick: () -> Unit) {
+    Box(
+        modifier = Modifier
+            .size(30.dp)
+            .clip(RoundedCornerShape(9.dp))
+            .background(p.panel)
+            .clickable { onClick() },
+        contentAlignment = Alignment.Center
+    ) {
+        Text(text = label, color = p.muted, fontSize = 13.sp)
+    }
+}
+
+@Composable
+private fun SwaralipiOptionKey(
+    p: SwaralipiPalette,
+    modifier: Modifier = Modifier,
+    icon: String,
+    label: String,
+    active: Boolean = false,
+    onClick: () -> Unit
+) {
+    Box(
+        modifier = modifier
+            .height(40.dp)
+            .clip(RoundedCornerShape(8.dp))
+            .background(if (active) p.activeBg else p.key)
+            .clickable { onClick() },
+        contentAlignment = Alignment.Center
+    ) {
+        Column(horizontalAlignment = Alignment.CenterHorizontally) {
+            Text(text = icon, fontSize = 12.sp, color = if (active) p.activeInk else p.ink)
+            Text(text = label, fontSize = 8.sp, color = if (active) p.activeInk else p.muted, maxLines = 1)
         }
     }
 }
@@ -1035,9 +1551,10 @@ private fun LiveControlRibbon(
 
     val p2Label = when (phase2Override) {
         "off" -> "P2: OFF"
-        "gemini-flash" -> "P2: Flash"
-        "gemini-pro" -> "P2: Pro"
+        "gemini-flash" -> "P2: 3.8 Flash"
+        "gemini-hydrogen" -> "P2: Hydrogen"
         "groq" -> "P2: Groq"
+        "cerebras" -> "P2: Cerebras"
         else -> "P2: Auto"
     }
 
@@ -1225,7 +1742,7 @@ private fun LiveControlRibbon(
                     } else null
                 )
                 DropdownMenuItem(
-                    text = { Text("Gemini 2.5 Flash") },
+                    text = { Text("Gemini 3.8 Flash") },
                     onClick = {
                         onPhase2OverrideSelected("gemini-flash")
                         p2MenuExpanded = false
@@ -1235,22 +1752,32 @@ private fun LiveControlRibbon(
                     } else null
                 )
                 DropdownMenuItem(
-                    text = { Text("Gemini 2.5 Pro") },
+                    text = { Text("Gemini 4 Hydrogen") },
                     onClick = {
-                        onPhase2OverrideSelected("gemini-pro")
+                        onPhase2OverrideSelected("gemini-hydrogen")
                         p2MenuExpanded = false
                     },
-                    trailingIcon = if (phase2Override == "gemini-pro") {
+                    trailingIcon = if (phase2Override == "gemini-hydrogen") {
                         { Icon(Icons.Default.Check, contentDescription = null, tint = MaterialTheme.colorScheme.primary) }
                     } else null
                 )
                 DropdownMenuItem(
-                    text = { Text("Groq Llama 3.3") },
+                    text = { Text("Groq GPT-OSS 120B") },
                     onClick = {
                         onPhase2OverrideSelected("groq")
                         p2MenuExpanded = false
                     },
                     trailingIcon = if (phase2Override == "groq") {
+                        { Icon(Icons.Default.Check, contentDescription = null, tint = MaterialTheme.colorScheme.primary) }
+                    } else null
+                )
+                DropdownMenuItem(
+                    text = { Text("Cerebras GPT-OSS 120B") },
+                    onClick = {
+                        onPhase2OverrideSelected("cerebras")
+                        p2MenuExpanded = false
+                    },
+                    trailingIcon = if (phase2Override == "cerebras") {
                         { Icon(Icons.Default.Check, contentDescription = null, tint = MaterialTheme.colorScheme.primary) }
                     } else null
                 )
@@ -1476,32 +2003,39 @@ private fun PostDictationMagicBar(
                     onDismissRequest = { retryMenuExpanded = false }
                 ) {
                     DropdownMenuItem(
-                        text = { Text("Re-Try: Coding Prompt") },
+                        text = { Text("Re-Try: Coding Prompt (3.8 Flash)") },
                         onClick = {
-                            val mode = contextModes.find { it.name.lowercase().contains("code") }
-                            onRetry(mode?.id ?: 2L, "gemini", "gemini-2.5-flash")
+                            val mode = contextModes.find { it.name.lowercase().contains("code") || it.name.lowercase().contains("coding") }
+                            onRetry(mode?.id ?: 2L, "gemini", "gemini-3.8-flash")
                             retryMenuExpanded = false
                         }
                     )
                     DropdownMenuItem(
-                        text = { Text("Re-Try: Pro Email") },
+                        text = { Text("Re-Try: Pro Email (3.8 Flash)") },
                         onClick = {
                             val mode = contextModes.find { it.name.lowercase().contains("email") || it.name.lowercase().contains("mail") }
-                            onRetry(mode?.id ?: 3L, "gemini", "gemini-2.5-flash")
+                            onRetry(mode?.id ?: 3L, "gemini", "gemini-3.8-flash")
                             retryMenuExpanded = false
                         }
                     )
                     DropdownMenuItem(
-                        text = { Text("Re-Try: Gemini 2.5 Pro (Deep)") },
+                        text = { Text("Re-Try: Gemini 4 Hydrogen") },
                         onClick = {
-                            onRetry(1L, "gemini", "gemini-2.5-pro")
+                            onRetry(1L, "gemini", "gemini-4-hydrogen")
                             retryMenuExpanded = false
                         }
                     )
                     DropdownMenuItem(
-                        text = { Text("Re-Try: Groq Llama 3.3") },
+                        text = { Text("Re-Try: Groq GPT-OSS 120B") },
                         onClick = {
-                            onRetry(1L, "groq", "llama-3.3-70b-versatile")
+                            onRetry(1L, "groq", "openai/gpt-oss-120b")
+                            retryMenuExpanded = false
+                        }
+                    )
+                    DropdownMenuItem(
+                        text = { Text("Re-Try: Cerebras GPT-OSS 120B") },
+                        onClick = {
+                            onRetry(1L, "cerebras", "gpt-oss-120b")
                             retryMenuExpanded = false
                         }
                     )
@@ -1696,17 +2230,18 @@ private fun MiniHistoryDrawer(
 
 @Composable
 private fun VoiceHeroButton(
+    palette: SwaralipiPalette,
     state: VoiceKeyboardState,
     statusMessage: String?,
     audioAmplitude: Float,
     onMicTap: () -> Unit
 ) {
-    val infiniteTransition = rememberInfiniteTransition(label = "pulseTransition")
+    val infiniteTransition = rememberInfiniteTransition(label = "waveTransition")
     val pulseScale by infiniteTransition.animateFloat(
         initialValue = 1f,
-        targetValue = 1.18f,
+        targetValue = 1.14f,
         animationSpec = infiniteRepeatable(
-            animation = tween(650, easing = FastOutSlowInEasing),
+            animation = tween(680, easing = FastOutSlowInEasing),
             repeatMode = RepeatMode.Reverse
         ),
         label = "pulseAnim"
@@ -1714,105 +2249,115 @@ private fun VoiceHeroButton(
 
     val buttonColor by animateColorAsState(
         targetValue = when (state) {
-            VoiceKeyboardState.IDLE -> MaterialTheme.colorScheme.primary
-            VoiceKeyboardState.RECORDING -> Color(0xFFEF4444)
-            VoiceKeyboardState.PROCESSING -> Color(0xFF6366F1)
+            VoiceKeyboardState.IDLE -> palette.accent
+            VoiceKeyboardState.RECORDING -> palette.recording
+            VoiceKeyboardState.PROCESSING -> palette.processing
         },
         label = "buttonColorAnim"
     )
 
-    val dynamicPulse = if (state == VoiceKeyboardState.RECORDING) {
-        pulseScale + (audioAmplitude * 0.35f)
-    } else {
-        1f
-    }
+    // 13 wave bars matching Swaralipi v0 design: [18, 28, 42, 24, 35, 52, 28, 44, 20, 37, 49, 27, 18]
+    val baseHeights = listOf(18, 28, 42, 24, 35, 52, 28, 44, 20, 37, 49, 27, 18)
 
     Column(
-        modifier = Modifier.padding(vertical = 2.dp),
-        verticalArrangement = Arrangement.Top,
+        modifier = Modifier
+            .fillMaxWidth()
+            .border(width = 1.dp, color = palette.border.copy(alpha = 0.45f))
+            .padding(vertical = 10.dp),
+        verticalArrangement = Arrangement.Center,
         horizontalAlignment = Alignment.CenterHorizontally
     ) {
         Box(
-            modifier = Modifier.size(86.dp),
+            modifier = Modifier
+                .fillMaxWidth()
+                .height(82.dp),
             contentAlignment = Alignment.Center
         ) {
-            if (state == VoiceKeyboardState.RECORDING) {
-                // Outer amplitude ripple ring
-                Box(
-                    modifier = Modifier
-                        .size(80.dp)
-                        .scale(dynamicPulse * 1.12f)
-                        .clip(CircleShape)
-                        .background(Color(0xFFEF4444).copy(alpha = 0.15f + audioAmplitude * 0.2f))
-                )
-                // Inner pulsating ring
-                Box(
-                    modifier = Modifier
-                        .size(72.dp)
-                        .scale(dynamicPulse)
-                        .clip(CircleShape)
-                        .background(Color(0xFFEF4444).copy(alpha = 0.28f + audioAmplitude * 0.25f))
-                )
+            // 13 Audio-reactive wave bars behind the mic button
+            Row(
+                horizontalArrangement = Arrangement.spacedBy(5.dp),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                baseHeights.forEachIndexed { idx, bh ->
+                    val dynamicH = when (state) {
+                        VoiceKeyboardState.RECORDING -> {
+                            val wobble = ((idx % 3) * 0.25f) + 0.55f
+                            (bh * (0.45f + audioAmplitude * 0.9f * wobble)).coerceIn(8f, 54f)
+                        }
+                        VoiceKeyboardState.PROCESSING -> (bh * 0.42f * pulseScale).coerceIn(8f, 30f)
+                        VoiceKeyboardState.IDLE -> (bh * 0.45f).coerceAtLeast(7f)
+                    }
+                    Box(
+                        modifier = Modifier
+                            .width(3.dp)
+                            .height(dynamicH.dp)
+                            .clip(RoundedCornerShape(4.dp))
+                            .background(palette.waveBar.copy(alpha = if (state == VoiceKeyboardState.IDLE) 0.45f else 0.85f))
+                    )
+                }
             }
 
-            Surface(
+            // 66dp circular terracotta mic button with subtle translucent halo
+            Box(
                 modifier = Modifier
-                    .size(64.dp)
+                    .size(78.dp)
+                    .scale(if (state == VoiceKeyboardState.RECORDING) pulseScale * 0.96f else 1f)
                     .clip(CircleShape)
-                    .clickable { onMicTap() },
-                shape = CircleShape,
-                color = buttonColor,
-                shadowElevation = 8.dp
+                    .background(buttonColor.copy(alpha = 0.16f)),
+                contentAlignment = Alignment.Center
             ) {
-                Box(contentAlignment = Alignment.Center) {
-                    when (state) {
-                        VoiceKeyboardState.IDLE -> {
-                            Icon(
-                                imageVector = Icons.Default.Mic,
-                                contentDescription = "Tap to speak",
-                                tint = Color.White,
-                                modifier = Modifier.size(32.dp)
-                            )
-                        }
-                        VoiceKeyboardState.RECORDING -> {
-                            Icon(
-                                imageVector = Icons.Default.Stop,
-                                contentDescription = "Stop recording",
-                                tint = Color.White,
-                                modifier = Modifier.size(32.dp)
-                            )
-                        }
-                        VoiceKeyboardState.PROCESSING -> {
-                            CircularProgressIndicator(
-                                modifier = Modifier.size(32.dp),
-                                color = Color.White,
-                                strokeWidth = 3.dp
-                            )
+                Surface(
+                    modifier = Modifier
+                        .size(66.dp)
+                        .clip(CircleShape)
+                        .clickable { onMicTap() },
+                    shape = CircleShape,
+                    color = buttonColor,
+                    shadowElevation = 9.dp
+                ) {
+                    Box(contentAlignment = Alignment.Center) {
+                        when (state) {
+                            VoiceKeyboardState.IDLE -> {
+                                Icon(
+                                    imageVector = Icons.Default.Mic,
+                                    contentDescription = "Tap to talk",
+                                    tint = Color.White,
+                                    modifier = Modifier.size(28.dp)
+                                )
+                            }
+                            VoiceKeyboardState.RECORDING -> {
+                                Icon(
+                                    imageVector = Icons.Default.Stop,
+                                    contentDescription = "Stop recording",
+                                    tint = Color.White,
+                                    modifier = Modifier.size(28.dp)
+                                )
+                            }
+                            VoiceKeyboardState.PROCESSING -> {
+                                CircularProgressIndicator(
+                                    modifier = Modifier.size(26.dp),
+                                    color = Color.White,
+                                    strokeWidth = 2.8.dp
+                                )
+                            }
                         }
                     }
                 }
             }
         }
 
-        Spacer(modifier = Modifier.height(2.dp))
-
         val labelText = when {
             statusMessage != null -> statusMessage
-            state == VoiceKeyboardState.IDLE -> "Tap to speak"
-            state == VoiceKeyboardState.RECORDING -> "Listening..."
-            state == VoiceKeyboardState.PROCESSING -> "Polishing with AI..."
-            else -> "Tap to speak"
+            state == VoiceKeyboardState.IDLE -> "Tap to talk"
+            state == VoiceKeyboardState.RECORDING -> "Tap to stop and process"
+            else -> "Cleaning up your transcript"
         }
 
         Text(
             text = labelText,
-            fontSize = 12.sp,
+            fontSize = 10.sp,
             fontWeight = FontWeight.Medium,
-            color = when (state) {
-                VoiceKeyboardState.RECORDING -> Color(0xFFEF4444)
-                VoiceKeyboardState.PROCESSING -> MaterialTheme.colorScheme.primary
-                else -> MaterialTheme.colorScheme.onSurfaceVariant
-            }
+            color = if (state == VoiceKeyboardState.RECORDING) palette.accent else palette.muted
         )
     }
 }

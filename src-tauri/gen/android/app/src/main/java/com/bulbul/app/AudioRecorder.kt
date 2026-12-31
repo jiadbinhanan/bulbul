@@ -44,6 +44,9 @@ class AudioRecorder(private val context: Context) {
     @Volatile private var recording = false
     @Volatile var amplitude: Float = 0f
         private set
+    @Volatile var peakAmplitude: Float = 0f
+        private set
+    @Volatile private var startedAtMs: Long = 0L
     private var thread: Thread? = null
     private var record: AudioRecord? = null
     private var noiseSuppressor: NoiseSuppressor? = null
@@ -52,12 +55,12 @@ class AudioRecorder(private val context: Context) {
 
     fun isRecording(): Boolean = recording
 
-    /// Starts capturing into an internal buffer. Returns false if
-    /// RECORD_AUDIO is not granted or the AudioRecord init failed —
-    /// caller is responsible for surfacing that to the user (the
-    /// runtime permission request lives one layer up, in the
-    /// foreground service).
-    fun start(): Boolean {
+    fun elapsedMs(): Long =
+        if (startedAtMs > 0L) (System.currentTimeMillis() - startedAtMs).coerceAtLeast(0L) else 0L
+
+    /// Starts capturing into an internal buffer. Optional [onPcmChunk] receives
+    /// copies of captured 16kHz PCM frames for live TinyASR streaming.
+    fun start(onPcmChunk: ((ByteArray) -> Unit)? = null): Boolean {
         if (recording) return true
         if (ContextCompat.checkSelfPermission(context, Manifest.permission.RECORD_AUDIO) !=
             PackageManager.PERMISSION_GRANTED) {
@@ -121,6 +124,8 @@ class AudioRecorder(private val context: Context) {
         pcm = ByteArrayOutputStream()
         recording = true
         amplitude = 0f
+        peakAmplitude = 0f
+        startedAtMs = System.currentTimeMillis()
         r.startRecording()
 
         thread = thread(name = "BulbulAudioReader", isDaemon = true) {
@@ -134,6 +139,7 @@ class AudioRecorder(private val context: Context) {
                 }
                 if (n > 0) {
                     synchronized(pcm) { pcm.write(buf, 0, n) }
+                    onPcmChunk?.invoke(buf.copyOf(n))
                     var sum = 0.0
                     val samples = n / 2
                     for (i in 0 until n - 1 step 2) {
@@ -141,7 +147,9 @@ class AudioRecorder(private val context: Context) {
                         sum += sample * sample
                     }
                     val rms = if (samples > 0) Math.sqrt(sum / samples) else 0.0
-                    amplitude = (rms / 8000.0).toFloat().coerceIn(0f, 1f)
+                    val normAmp = (rms / 8000.0).toFloat().coerceIn(0f, 1f)
+                    amplitude = normAmp
+                    if (normAmp > peakAmplitude) peakAmplitude = normAmp
                 } else if (n < 0) {
                     Log.w(TAG, "AudioRecord.read returned error $n")
                     break
@@ -186,7 +194,23 @@ class AudioRecorder(private val context: Context) {
             return null
         }
         Log.i(TAG, "recording stopped, captured ${pcmBytes.size} PCM bytes")
+        startedAtMs = 0L
         return normalize(pcmBytes)
+    }
+
+    fun cancel() {
+        if (!recording && record == null) return
+        recording = false
+        try { thread?.join(400) } catch (_: InterruptedException) {}
+        thread = null
+        try { record?.stop() } catch (_: Throwable) {}
+        record?.release()
+        record = null
+        releaseEffects()
+        amplitude = 0f
+        peakAmplitude = 0f
+        startedAtMs = 0L
+        synchronized(pcm) { pcm.reset() }
     }
 
     /// Ask the platform to clean the capture the way Windows' mic

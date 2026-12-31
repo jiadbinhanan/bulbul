@@ -71,12 +71,71 @@ object BulbulConfig {
     }
 
     /// Theme preference the React app persists: "dark" | "light" | "system".
-    /// Defaults to "light" to match theme.js's own default. Used to keep the
-    /// system status-bar / nav-bar icon contrast in sync with the in-app
-    /// theme (otherwise, in light mode over a dark OS theme, the white status
-    /// icons vanish into the app's white top).
+    /// Defaults to "light" to match theme.js's own default.
     fun theme(context: Context): String =
         read(context)?.optString("theme", "light").orEmpty().ifBlank { "light" }
+
+    /// Swaralipi keyboard theme preference (defaults true = dark espresso from v0 design).
+    fun keyboardDarkTheme(context: Context): Boolean =
+        context.getSharedPreferences(MODEL_CONFIG_PREFS, Context.MODE_PRIVATE)
+            .getBoolean("keyboard_dark_theme", true)
+
+    fun setKeyboardDarkTheme(context: Context, dark: Boolean) {
+        context.getSharedPreferences(MODEL_CONFIG_PREFS, Context.MODE_PRIVATE)
+            .edit().putBoolean("keyboard_dark_theme", dark).apply()
+    }
+
+    /// Whether TinyASR live streaming directly into Android text fields via setComposingText() is enabled.
+    fun androidLiveTyping(context: Context): Boolean =
+        read(context)?.optBoolean("android_live_typing", true) ?: true
+
+    fun displayName(context: Context): String =
+        read(context)?.optString("display_name", "").orEmpty().trim()
+
+    fun avatarDataUrl(context: Context): String =
+        read(context)?.optString("avatar_data_url", "").orEmpty()
+
+    fun hasCerebrasKey(context: Context): Boolean =
+        read(context)?.optString("cerebras_api_key", "").orEmpty().trim().isNotEmpty()
+
+    fun cerebrasModel(context: Context): String =
+        read(context)?.optString("cerebras_model", "gpt-oss-120b").orEmpty().ifBlank { "gpt-oss-120b" }
+
+    fun phase1Mode(context: Context): String =
+        context.getSharedPreferences(MODEL_CONFIG_PREFS, Context.MODE_PRIVATE)
+            .getString("ime_phase1_mode", "smart") ?: "smart"
+
+    fun setPhase1Mode(context: Context, mode: String) {
+        context.getSharedPreferences(MODEL_CONFIG_PREFS, Context.MODE_PRIVATE)
+            .edit().putString("ime_phase1_mode", if (mode == "verbatim") "verbatim" else "smart").apply()
+    }
+
+    private val configWriteLock = Any()
+
+    /// Thread-safe partial update to config.json so IME ribbon selections persist across window opens.
+    private fun updateConfig(context: Context, mutate: (JSONObject) -> Unit) {
+        synchronized(configWriteLock) {
+            try {
+                val dir = dataDir(context)
+                dir.mkdirs()
+                val f = File(dir, CONFIG_FILE)
+                val obj = if (f.exists()) JSONObject(f.readText()) else JSONObject()
+                mutate(obj)
+                f.writeText(obj.toString(2))
+            } catch (t: Throwable) {
+                Log.w(TAG, "updating config.json failed", t)
+            }
+        }
+    }
+
+    fun setActiveContextModeId(context: Context, id: Long) =
+        updateConfig(context) { it.put("active_context_mode_id", id) }
+
+    fun setLanguage(context: Context, lang: String) =
+        updateConfig(context) { it.put("language", lang) }
+
+    fun setSttProvider(context: Context, provider: String) =
+        updateConfig(context) { it.put("stt_provider", provider) }
 
     fun apiKey(context: Context): String =
         read(context)?.optString("groq_api_key", "").orEmpty()
