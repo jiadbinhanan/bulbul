@@ -2217,7 +2217,7 @@ private fun LiveControlRibbon(
     var engineMenuExpanded by remember { mutableStateOf(false) }
 
     val activeLangLabelBase = LANGUAGE_OPTIONS.find { it.first == effective.language }?.second ?: effective.language
-    val activeLangLabel = if (effective.isLanguageOverridden) "$activeLangLabel*" else activeLangLabelBase
+    val activeLangLabel = if (effective.isLanguageOverridden) "$activeLangLabelBase*" else activeLangLabelBase
 
     val activeVocabName = if (!vocabEnabled) {
         "Vocab: OFF"

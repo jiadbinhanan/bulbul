@@ -5,6 +5,18 @@ on:
   push:
     branches:
       - main
+    paths:
+      - 'src-tauri/src/**'
+      - '!src-tauri/src/mobile.rs'
+      - 'src-tauri/Cargo.toml'
+      - 'src-tauri/Cargo.lock'
+      - 'src-tauri/tauri.conf.json'
+      - 'src-tauri/icons/**'
+      - 'src/**'
+      - 'package.json'
+      - 'index.html'
+      - 'vite.config.js'
+      - '.github/workflows/windows-dev.yml'
   workflow_dispatch:
 
 concurrency:
@@ -13,6 +25,7 @@ concurrency:
 
 jobs:
   build:
+    if: ${{ github.event_name == 'workflow_dispatch' || (!contains(github.event.head_commit.message, '[skip windows]') && !contains(github.event.head_commit.message, '[android only]')) }}
     runs-on: windows-latest
     permissions:
       contents: write

@@ -28,6 +28,21 @@ on:
   push:
     branches:
       - main
+    paths:
+      - 'src-tauri/gen/android/**'
+      - 'src-tauri/src/**'
+      - '!src-tauri/src/desktop.rs'
+      - '!src-tauri/src/inject/windows.rs'
+      - '!src-tauri/src/hotkey/windows.rs'
+      - '!src-tauri/src/window_info/windows.rs'
+      - 'src-tauri/Cargo.toml'
+      - 'src-tauri/Cargo.lock'
+      - 'src-tauri/tauri.conf.json'
+      - 'src/**'
+      - 'package.json'
+      - 'index.html'
+      - 'vite.config.js'
+      - '.github/workflows/android-dev.yml'
   workflow_dispatch:
 
 # One build per branch: a newer push cancels an in-flight run so two
@@ -38,6 +53,7 @@ concurrency:
 
 jobs:
   build:
+    if: ${{ github.event_name == 'workflow_dispatch' || (!contains(github.event.head_commit.message, '[skip android]') && !contains(github.event.head_commit.message, '[windows only]')) }}
     runs-on: ubuntu-22.04
     permissions:
       contents: write

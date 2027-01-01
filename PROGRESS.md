@@ -747,3 +747,24 @@
   - `PROGRESS.md`
 - **Deviations from the prompt:** None; combined `Phase 7(o)` and `Phase 7(p)` remain uncommitted in the working tree awaiting explicit user approval to commit and push.
 - **Ready for next phase?** Yes — ready to commit and push to trigger GitHub Actions Android/Windows builds once the user explicitly approves.
+
+## Phase 7(q) — Fix Android CI Compile Error (`activeLangLabel`) & Add Smart Path/Tag CI Triggers
+- **Phase / Status:** Phase 7(q) — PASS (Root cause confirmed from `D:\Downloads\Chrome\logs_143708790141\build\9_Build APK (arm64, release).txt`; static Kotlin & YAML checks passed; awaiting user approval to commit and push with `[android only]`)
+- **Commands run:**
+  - Inspected `D:\Downloads\Chrome\logs_143708790141\build\9_Build APK (arm64, release).txt`
+  - Node.js Kotlin `val` self-reference scan across `SwaralipiInputMethodService.kt`
+  - YAML validation across `.github/workflows/android-dev.yml` and `.github/workflows/windows-dev.yml`
+  - `git diff --stat`
+- **Key output:**
+  - **Root cause (`SwaralipiInputMethodService.kt:2220`):** Android Rust release build (`aarch64-linux-android`) succeeded in `1m 25s`, and all other Kotlin files compiled cleanly. The sole error in `:app:compileUniversalReleaseKotlin` was a self-referencing template variable (`val activeLangLabel = if (...) "$activeLangLabel*" else activeLangLabelBase` instead of `"$activeLangLabelBase*"`).
+  - **Fix (`SwaralipiInputMethodService.kt`):** Changed `"$activeLangLabel*"` to `"$activeLangLabelBase*"`; verified zero remaining self-referencing `val` initializers across the entire file.
+  - **Smart CI Triggers (`.github/workflows/android-dev.yml`, `.github/workflows/windows-dev.yml`):**
+    - Added platform-scoped `paths:` filters (Android skips Windows-only files; Windows skips `src-tauri/gen/android/**`, `src-tauri/src/mobile.rs`, docs, and Android workflow).
+    - Added commit-message skip/target tags on the `build` job (`[android only]` / `[skip windows]` skips Windows; `[windows only]` / `[skip android]` skips Android), while keeping manual `workflow_dispatch` triggers working anytime.
+- **Files created or changed:**
+  - `src-tauri/gen/android/app/src/main/java/com/swaralipi/app/SwaralipiInputMethodService.kt`
+  - `.github/workflows/android-dev.yml`
+  - `.github/workflows/windows-dev.yml`
+  - `PROGRESS.md`
+- **Deviations from the prompt:** None; uncommitted pending explicit user approval to commit and push with `[android only]`.
+- **Ready for next phase?** Yes — ready to commit with `[android only]` and push `main` so only Android APK rebuilds and Windows CI is skipped.
