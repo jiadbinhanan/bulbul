@@ -1211,6 +1211,35 @@ function PaneCloudSync({ config, updateConfig }) {
   const [pruneResult, setPruneResult] = useState(null);
   const [pruneError, setPruneError] = useState("");
 
+  const [storageStats, setStorageStats] = useState(null);
+  const [localPruning, setLocalPruning] = useState(false);
+  const [localPruneMsg, setLocalPruneMsg] = useState(null);
+  const [localPruneErr, setLocalPruneErr] = useState("");
+
+  const refreshStorageStats = () => {
+    invoke("get_audio_storage_stats")
+      .then(setStorageStats)
+      .catch(() => {});
+  };
+
+  const handlePruneLocalNow = async () => {
+    setLocalPruning(true);
+    setLocalPruneMsg(null);
+    setLocalPruneErr("");
+    try {
+      const res = await invoke("prune_local_audio_now");
+      const freedMb = ((res?.freed_bytes || 0) / (1024 * 1024)).toFixed(2);
+      setLocalPruneMsg(
+        `Deleted ${res?.deleted_files || 0} local audio file(s), freed ${freedMb} MB.`
+      );
+      refreshStorageStats();
+    } catch (err) {
+      setLocalPruneErr(typeof err === "string" ? err : err.message || "Local prune failed");
+    } finally {
+      setLocalPruning(false);
+    }
+  };
+
   const handlePruneUnpinned = async () => {
     if (!window.confirm("Delete unpinned audio files (.opus) from your WebDAV cloud? Transcripts and pinned audio will be preserved.")) {
       return;
@@ -1223,6 +1252,7 @@ function PaneCloudSync({ config, updateConfig }) {
       setPruneResult(`Pruned ${count} unpinned audio file(s) from cloud.`);
       const res = await invoke("get_webdav_sync_status");
       if (res?.quota) setQuota(res.quota);
+      refreshStorageStats();
     } catch (err) {
       setPruneError(typeof err === "string" ? err : err.message || "Prune failed");
     } finally {
@@ -1231,6 +1261,7 @@ function PaneCloudSync({ config, updateConfig }) {
   };
 
   useEffect(() => {
+    refreshStorageStats();
     if (config.webdav_enabled) {
       invoke("get_webdav_sync_status")
         .then((res) => {
@@ -1280,6 +1311,7 @@ function PaneCloudSync({ config, updateConfig }) {
       const res = await invoke("sync_webdav_now");
       setSyncResult(res.message);
       if (res.quota) setQuota(res.quota);
+      refreshStorageStats();
     } catch (err) {
       setSyncError(typeof err === "string" ? err : err.message || "Sync failed");
     } finally {
@@ -1560,6 +1592,89 @@ function PaneCloudSync({ config, updateConfig }) {
           {pruneResult && <p className="ok small" style={{ marginTop: "6px" }}>{pruneResult}</p>}
           {pruneError && <p className="err small" style={{ marginTop: "6px" }}>{pruneError}</p>}
         </div>
+      </Row>
+
+      <div className="divider" style={{ margin: "18px 0", borderTop: "1px solid var(--border, rgba(255,255,255,0.08))" }} />
+
+      <ToggleRow
+        title="Auto-prune old local audio files"
+        hint="Keep only the newest audio recordings on this device. All transcripts, edits, and stats are preserved. Runs only on app launch/resume and after cloud sync — zero background battery drain."
+        checked={config.audio_retention_enabled ?? false}
+        onChange={(checked) =>
+          updateConfig({ ...config, audio_retention_enabled: checked })
+        }
+      />
+
+      <Row
+        title="Max local audio files to keep"
+        hint="Older audio files beyond this limit are removed from device storage. When WebDAV sync is enabled, auto-prune waits until recordings are safely uploaded first."
+      >
+        <select
+          value={config.audio_retention_max_local_files ?? 20}
+          onChange={(e) =>
+            updateConfig({
+              ...config,
+              audio_retention_max_local_files: Number(e.target.value),
+            })
+          }
+          style={{ minWidth: "130px" }}
+        >
+          {[10, 20, 50, 100].map((n) => (
+            <option key={n} value={n}>
+              Last {n} files
+            </option>
+          ))}
+        </select>
+      </Row>
+
+      <ToggleRow
+        title="Keep pinned recordings locally"
+        hint="Never auto-delete local audio files for pinned recordings."
+        checked={config.audio_retention_keep_pinned ?? true}
+        onChange={(checked) =>
+          updateConfig({ ...config, audio_retention_keep_pinned: checked })
+        }
+      />
+
+      <Row
+        title="Local Audio Storage"
+        hint={
+          storageStats
+            ? `${storageStats.local_file_count} local file(s) (${formatBytes(
+                storageStats.total_bytes
+              )}) · ${storageStats.cloud_only_count} cloud-only · ${
+                storageStats.text_only_count
+              } text-only`
+            : "Checking local audio storage…"
+        }
+        stack
+      >
+        <div style={{ display: "flex", gap: "10px", marginTop: "6px", alignItems: "center" }}>
+          <button
+            type="button"
+            disabled={localPruning}
+            onClick={handlePruneLocalNow}
+          >
+            {localPruning ? "Pruning…" : "Prune Now"}
+          </button>
+          <button
+            type="button"
+            onClick={refreshStorageStats}
+            disabled={localPruning}
+          >
+            Refresh
+          </button>
+        </div>
+        {localPruneMsg && (
+          <p className="ok small" style={{ marginTop: "6px" }}>
+            {localPruneMsg}
+          </p>
+        )}
+        {localPruneErr && (
+          <p className="err small" style={{ marginTop: "6px" }}>
+            {localPruneErr}
+          </p>
+        )}
       </Row>
     </>
   );

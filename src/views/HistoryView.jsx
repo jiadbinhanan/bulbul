@@ -58,8 +58,19 @@ export default function HistoryView() {
         loadData();
       }
     });
+    const onVis = () => {
+      if (document.visibilityState === "visible") loadData();
+    };
+    window.addEventListener("focus", loadData);
+    window.addEventListener("swaralipi-app-resume", loadData);
+    window.addEventListener("swaralipi-recordings-changed", loadData);
+    document.addEventListener("visibilitychange", onVis);
 
     return () => {
+      window.removeEventListener("focus", loadData);
+      window.removeEventListener("swaralipi-app-resume", loadData);
+      window.removeEventListener("swaralipi-recordings-changed", loadData);
+      document.removeEventListener("visibilitychange", onVis);
       un.then((f) => f());
     };
   }, []);

@@ -3,8 +3,8 @@
 
 // Foreground service dedicated to active microphone capture + unified Rust
 // transcription/post-processing + accessibility injection when triggered from
-// the floating bubble. Starts ONLY on user tap and stops cleanly when done
-// (START_NOT_STICKY), avoiding background Microphone FGS restrictions on Android 14–16.
+// the floating bubble. Supports instant Cancel (zero DB/file save) and live
+// Transcribing / Polishing / Error phase feedback via SwaralipiBridge.getDictationPhase().
 
 package com.swaralipi.app
 
@@ -33,13 +33,17 @@ class SwaralipiForegroundService : Service() {
     private var recorder: AudioRecorder? = null
     private var inRecovery = false
     private var pendingAppPackage: String? = null
+    private var recordStartMs = 0L
+    @Volatile private var cancelled = false
     private val uiHandler = Handler(Looper.getMainLooper())
 
     private val ampPoller = object : Runnable {
         override fun run() {
             val r = recorder
-            if (r != null && r.isRecording()) {
+            if (r != null && r.isRecording() && !cancelled) {
                 SwaralipiAccessibilityService.updateBubbleAmplitude(r.amplitude)
+                val secs = ((System.currentTimeMillis() - recordStartMs) / 1000L).coerceAtLeast(0L)
+                SwaralipiAccessibilityService.updateBubbleElapsed(secs)
                 uiHandler.postDelayed(this, 50L)
             } else {
                 SwaralipiAccessibilityService.updateBubbleAmplitude(0f)
@@ -67,6 +71,9 @@ class SwaralipiForegroundService : Service() {
             ACTION_STOP_RECORDING -> {
                 handleStopRecording()
             }
+            ACTION_CANCEL_RECORDING -> {
+                handleCancelRecording()
+            }
             else -> {
                 finishServiceSession()
             }
@@ -86,13 +93,17 @@ class SwaralipiForegroundService : Service() {
 
     private fun handleStartRecording(targetPkg: String?, fromTrampoline: Boolean) {
         if (recordingActive || processingActive) return
+        cancelled = false
 
         if (ContextCompat.checkSelfPermission(this, Manifest.permission.RECORD_AUDIO) !=
             PackageManager.PERMISSION_GRANTED
         ) {
             showPermissionRecovery("Microphone is off")
-            SwaralipiAccessibilityService.updateBubbleVisual(recording = false, processing = false, done = false)
-            finishServiceSession()
+            SwaralipiAccessibilityService.updateOverlayPhase(OverlayPhase.ERROR, "Mic permission off")
+            uiHandler.postDelayed({
+                SwaralipiAccessibilityService.updateOverlayPhase(OverlayPhase.IDLE)
+                finishServiceSession()
+            }, 2200L)
             return
         }
 
@@ -102,8 +113,11 @@ class SwaralipiForegroundService : Service() {
                 MicRecorderStarterActivity.launch(this, targetPkg)
             } else {
                 showToast("Swaralipi: Microphone background access blocked by system")
-                SwaralipiAccessibilityService.updateBubbleVisual(recording = false, processing = false, done = false)
-                SwaralipiAccessibilityService.onDictationFinished()
+                SwaralipiAccessibilityService.updateOverlayPhase(OverlayPhase.ERROR, "Mic blocked")
+                uiHandler.postDelayed({
+                    SwaralipiAccessibilityService.updateOverlayPhase(OverlayPhase.IDLE)
+                    SwaralipiAccessibilityService.onDictationFinished()
+                }, 2200L)
             }
             stopSelf()
             return
@@ -112,9 +126,10 @@ class SwaralipiForegroundService : Service() {
         val r = recorder ?: AudioRecorder(this).also { recorder = it }
         if (r.start()) {
             pendingAppPackage = targetPkg ?: SwaralipiAccessibilityService.targetPackage
+            recordStartMs = System.currentTimeMillis()
             recordingActive = true
             processingActive = false
-            SwaralipiAccessibilityService.updateBubbleVisual(recording = true, processing = false, done = false)
+            SwaralipiAccessibilityService.updateOverlayPhase(OverlayPhase.RECORDING, elapsedSecs = 0L)
             uiHandler.removeCallbacks(ampPoller)
             uiHandler.post(ampPoller)
             restoreNormalNotification()
@@ -125,9 +140,23 @@ class SwaralipiForegroundService : Service() {
         } else {
             Log.w(TAG, "AudioRecord failed even after trampoline")
             showPermissionRecovery("Microphone is off")
-            SwaralipiAccessibilityService.updateBubbleVisual(recording = false, processing = false, done = false)
-            finishServiceSession()
+            SwaralipiAccessibilityService.updateOverlayPhase(OverlayPhase.ERROR, "Mic unavailable")
+            uiHandler.postDelayed({
+                SwaralipiAccessibilityService.updateOverlayPhase(OverlayPhase.IDLE)
+                finishServiceSession()
+            }, 2200L)
         }
+    }
+
+    private fun handleCancelRecording() {
+        cancelled = true
+        uiHandler.removeCallbacks(ampPoller)
+        try { recorder?.cancel() } catch (_: Throwable) {}
+        recordingActive = false
+        processingActive = false
+        SwaralipiAccessibilityService.updateBubbleAmplitude(0f)
+        SwaralipiAccessibilityService.updateOverlayPhase(OverlayPhase.IDLE)
+        finishServiceSession()
     }
 
     private fun handleStopRecording() {
@@ -135,7 +164,7 @@ class SwaralipiForegroundService : Service() {
         if (r == null || !r.isRecording()) {
             recordingActive = false
             if (!processingActive) {
-                SwaralipiAccessibilityService.updateBubbleVisual(recording = false, processing = false, done = false)
+                SwaralipiAccessibilityService.updateOverlayPhase(OverlayPhase.IDLE)
                 finishServiceSession()
             }
             return
@@ -147,8 +176,8 @@ class SwaralipiForegroundService : Service() {
         recordingActive = false
         SwaralipiAccessibilityService.updateBubbleAmplitude(0f)
 
-        if (pcm == null) {
-            SwaralipiAccessibilityService.updateBubbleVisual(recording = false, processing = false, done = false)
+        if (cancelled || pcm == null) {
+            SwaralipiAccessibilityService.updateOverlayPhase(OverlayPhase.IDLE)
             finishServiceSession()
             return
         }
@@ -200,29 +229,62 @@ class SwaralipiForegroundService : Service() {
     private fun processCapturedAudio(pcm: ByteArray, durationMs: Long, peakAmplitude: Float) {
         if (durationMs < MIN_DICTATION_MS || peakAmplitude < MIN_SPEECH_AMPLITUDE) {
             Log.i(TAG, "bubble audio skipped (dur=${durationMs}ms peak=$peakAmplitude)")
-            SwaralipiAccessibilityService.updateBubbleVisual(recording = false, processing = false, done = false)
-            finishServiceSession()
+            SwaralipiAccessibilityService.updateOverlayPhase(OverlayPhase.ERROR, "Too short / quiet")
+            uiHandler.postDelayed({
+                SwaralipiAccessibilityService.updateOverlayPhase(OverlayPhase.IDLE)
+                finishServiceSession()
+            }, 1500L)
             return
         }
 
         val appPkg = pendingAppPackage
         processingActive = true
-        SwaralipiAccessibilityService.updateBubbleVisual(recording = false, processing = true, done = false)
+        SwaralipiAccessibilityService.updateOverlayPhase(OverlayPhase.TRANSCRIBING, "Transcribing…")
+
+        val doneFlag = java.util.concurrent.atomic.AtomicBoolean(false)
+        val phasePoller = object : Runnable {
+            override fun run() {
+                if (doneFlag.get() || cancelled) return
+                val p = SwaralipiBridge.safeGetDictationPhase()
+                if (p == 2) {
+                    SwaralipiAccessibilityService.updateOverlayPhase(OverlayPhase.POLISHING, "Polishing…")
+                } else if (p == 1) {
+                    SwaralipiAccessibilityService.updateOverlayPhase(OverlayPhase.TRANSCRIBING, "Transcribing…")
+                }
+                uiHandler.postDelayed(this, 120L)
+            }
+        }
+        uiHandler.postDelayed(phasePoller, 120L)
 
         thread(name = "SwaralipiTranscribe", isDaemon = true) {
-            var completedSuccess = false
+            var completedWithDelay = false
             try {
-                val lang = SwaralipiConfig.language(this)
+                val modes = try { SwaralipiBridge.fetchContextModes() } catch (_: Throwable) { emptyList() }
                 val contextModeId = SwaralipiConfig.activeContextModeId(this)
-                val sttProv = SwaralipiConfig.sttProvider(this)
-                val p1Mode = SwaralipiConfig.phase1Mode(this)
+                val mode = modes.find { it.id == contextModeId }
+                val lang = mode?.language?.takeIf { it.isNotBlank() && it != "auto" }
+                    ?: SwaralipiConfig.language(this)
+                val sttProv = mode?.sttProvider?.takeIf { it.isNotBlank() && it != "auto" }
+                    ?: SwaralipiConfig.sttProvider(this)
+                val sttModel = mode?.sttModel?.takeIf { it.isNotBlank() }
+                val p1Mode = mode?.defaultPhase1Mode?.takeIf { it.isNotBlank() }
+                    ?: SwaralipiConfig.phase1Mode(this)
                 val friendly = friendlyAppName(appPkg)
+                val isLocal = sttProv == "tinyasr" || sttProv == "tinyasr_hybrid"
+                val isHybrid = if (isLocal) {
+                    sttProv == "tinyasr_hybrid" || mode?.hybridCleanupEnabled == true
+                } else false
 
                 val opts = ProcessAudioOptions(
                     language = lang,
                     contextModeId = contextModeId,
                     phase1Mode = p1Mode,
+                    phase2Enabled = mode?.phase2Enabled,
+                    phase2Provider = mode?.phase2Provider?.takeIf { it.isNotBlank() },
+                    phase2Model = mode?.phase2Model?.takeIf { it.isNotBlank() },
                     sttProvider = sttProv,
+                    sttModel = sttModel,
+                    hybridCleanupEnabled = if (isLocal) isHybrid else false,
                     appPkg = appPkg ?: "android.bubble",
                     appName = friendly ?: "Floating Bubble",
                 )
@@ -235,9 +297,14 @@ class SwaralipiForegroundService : Service() {
                     )
                 } catch (t: Throwable) {
                     Log.e(TAG, "SwaralipiBridge.processVoiceAudioWithOptions failed", t)
-                    "{}"
+                    """{"error":"${t.message?.replace("\"", "'") ?: "Processing failed"}"}"""
                 }
                 val result = ProcessAudioResult.fromJson(resJson)
+
+                doneFlag.set(true)
+                uiHandler.removeCallbacks(phasePoller)
+
+                if (cancelled) return
 
                 if (result.activeText.isNotBlank()) {
                     val injected = TextInjector.inject(result.activeText)
@@ -253,20 +320,29 @@ class SwaralipiForegroundService : Service() {
                     })
 
                     if (!injected) clipboardFallback(result.activeText)
-                    completedSuccess = true
-                    SwaralipiAccessibilityService.updateBubbleVisual(recording = false, processing = false, done = true)
+                    completedWithDelay = true
+                    SwaralipiAccessibilityService.updateOverlayPhase(OverlayPhase.DONE, "Done ✓")
                     uiHandler.postDelayed({
-                        SwaralipiAccessibilityService.updateBubbleVisual(recording = false, processing = false, done = false)
+                        SwaralipiAccessibilityService.updateOverlayPhase(OverlayPhase.IDLE)
                         finishServiceSession()
-                    }, 750L)
+                    }, 850L)
                 } else {
-                    val msg = result.error.ifBlank { "কোনো কথা শোনা যায়নি বা API Key চেক করুন।" }
-                    Log.i(TAG, "bubble transcript blank: $msg")
-                    showToast("Swaralipi: $msg", Toast.LENGTH_LONG)
+                    val rawErr = result.error.ifBlank { "No speech detected" }
+                    val shortErr = if (rawErr.length > 26) rawErr.take(25) + "…" else rawErr
+                    Log.i(TAG, "bubble transcript blank: $rawErr")
+                    completedWithDelay = true
+                    SwaralipiAccessibilityService.updateOverlayPhase(OverlayPhase.ERROR, shortErr)
+                    showToast("Swaralipi: $rawErr", Toast.LENGTH_LONG)
+                    uiHandler.postDelayed({
+                        SwaralipiAccessibilityService.updateOverlayPhase(OverlayPhase.IDLE)
+                        finishServiceSession()
+                    }, 2600L)
                 }
             } finally {
-                if (!completedSuccess) {
-                    SwaralipiAccessibilityService.updateBubbleVisual(recording = false, processing = false, done = false)
+                doneFlag.set(true)
+                uiHandler.removeCallbacks(phasePoller)
+                if (!completedWithDelay) {
+                    SwaralipiAccessibilityService.updateOverlayPhase(OverlayPhase.IDLE)
                     uiHandler.post { finishServiceSession() }
                 }
             }
@@ -350,6 +426,7 @@ class SwaralipiForegroundService : Service() {
 
         const val ACTION_START_RECORDING = "com.swaralipi.app.ACTION_START_RECORDING"
         const val ACTION_STOP_RECORDING = "com.swaralipi.app.ACTION_STOP_RECORDING"
+        const val ACTION_CANCEL_RECORDING = "com.swaralipi.app.ACTION_CANCEL_RECORDING"
         const val EXTRA_TARGET_PKG = "target_pkg"
         const val EXTRA_FROM_TRAMPOLINE = "from_trampoline"
 
@@ -383,6 +460,17 @@ class SwaralipiForegroundService : Service() {
                 context.startService(intent)
             } catch (t: Throwable) {
                 Log.w(TAG, "stopRecording startService failed", t)
+            }
+        }
+
+        fun cancelRecording(context: Context) {
+            val intent = Intent(context, SwaralipiForegroundService::class.java).apply {
+                action = ACTION_CANCEL_RECORDING
+            }
+            try {
+                context.startService(intent)
+            } catch (t: Throwable) {
+                Log.w(TAG, "cancelRecording startService failed", t)
             }
         }
 

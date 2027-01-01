@@ -80,19 +80,30 @@
   gap: 8px;
 }
 
-/* Action Icon Buttons */
+/* Action Icon Buttons (explicit padding:0 overrides global button padding!) */
 .btn-icon-v2 {
   background: var(--fill);
   border: 1px solid var(--border);
   color: var(--text-muted);
-  width: 30px;
-  height: 30px;
+  width: 32px;
+  height: 32px;
+  min-width: 32px;
+  min-height: 32px;
+  padding: 0;
+  flex-shrink: 0;
   border-radius: 7px;
   display: inline-flex;
   align-items: center;
   justify-content: center;
   cursor: pointer;
   transition: all 120ms ease;
+}
+
+.btn-icon-v2 svg {
+  width: 15px;
+  height: 15px;
+  flex-shrink: 0;
+  display: block;
 }
 
 .btn-icon-v2:hover {
@@ -133,6 +144,27 @@
 }
 
 /* ── Inline Audio Player (Teal) ──────────────────────────────── */
+.audio-state-bar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  background: var(--field);
+  border: 1px dashed var(--border-strong);
+  border-radius: 8px;
+  padding: 8px 12px;
+  margin-bottom: 14px;
+  font-size: 12px;
+  color: var(--text-muted);
+}
+
+.audio-error-text {
+  color: #f87171;
+  font-size: 11px;
+  margin-top: -8px;
+  margin-bottom: 10px;
+}
+
 .inline-audio-player {
   display: flex;
   align-items: center;

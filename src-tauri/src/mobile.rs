@@ -2017,20 +2017,49 @@ async fn get_recording_audio_bytes(
         return Ok(format!("data:audio/wav;base64,{b64}"));
     }
 
-    // On-demand fetch from WebDAV cloud if enabled
+    // On-demand fetch from WebDAV cloud if enabled (try .opus, then .wav)
     let cfg = config::load();
     if cfg.webdav_enabled {
         if let Ok(client) = webdav::WebdavClient::from_config(&cfg) {
-            let remote_audio = format!("audio/{recording_id}.opus");
-            if let Ok(bytes) = client.get_file(&remote_audio).await {
+            let remote_opus = format!("audio/{recording_id}.opus");
+            if let Ok(bytes) = client.get_file(&remote_opus).await {
                 let _ = std::fs::write(&opus_path, &bytes);
                 let b64 = BASE64.encode(&bytes);
                 return Ok(format!("data:audio/ogg;base64,{b64}"));
             }
+            let remote_wav = format!("audio/{recording_id}.wav");
+            if let Ok(bytes) = client.get_file(&remote_wav).await {
+                let _ = std::fs::write(&wav_path, &bytes);
+                let b64 = BASE64.encode(&bytes);
+                return Ok(format!("data:audio/wav;base64,{b64}"));
+            }
         }
     }
 
-    Err("Audio file not found".to_string())
+    Err("Audio file not found locally or in cloud backup.".to_string())
+}
+
+#[tauri::command]
+fn get_audio_storage_stats() -> Result<db::AudioStorageStats, String> {
+    let db = open_migrated_db(None)?;
+    let dir = config::recordings_dir().map_err(|e| format!("{e:#}"))?;
+    Ok(db::audio_storage_stats(&db, &dir))
+}
+
+#[tauri::command]
+fn prune_local_audio_now() -> Result<db::AudioPruneResult, String> {
+    let db = open_migrated_db(None)?;
+    let cfg = config::load();
+    let dir = config::recordings_dir().map_err(|e| format!("{e:#}"))?;
+    Ok(db::prune_local_audio_files(&db, &cfg, &dir, true))
+}
+
+#[tauri::command]
+fn auto_prune_local_audio() -> Result<db::AudioPruneResult, String> {
+    let db = open_migrated_db(None)?;
+    let cfg = config::load();
+    let dir = config::recordings_dir().map_err(|e| format!("{e:#}"))?;
+    Ok(db::prune_local_audio_files(&db, &cfg, &dir, false))
 }
 
 #[tauri::command]
@@ -2843,6 +2872,17 @@ async fn run_hybrid_cleanup_mobile(
     (transcript.to_string(), String::new(), String::new(), t0.elapsed().as_millis() as u64)
 }
 
+/// Live dictation stage for Android UI polling:
+/// 0 = idle, 1 = transcribing (Phase 1), 2 = polishing (Phase 2 / Hybrid cleanup).
+static DICTATION_PHASE: std::sync::atomic::AtomicU8 = std::sync::atomic::AtomicU8::new(0);
+
+struct DictationPhaseGuard;
+impl Drop for DictationPhaseGuard {
+    fn drop(&mut self) {
+        DICTATION_PHASE.store(0, std::sync::atomic::Ordering::Relaxed);
+    }
+}
+
 async fn process_android_audio(
     pcm_bytes: Vec<u8>,
     sample_rate: u32,
@@ -2850,6 +2890,8 @@ async fn process_android_audio(
 ) -> ProcessAudioResult {
     // Ensure rustls has a crypto provider installed for this process/thread
     let _ = rustls::crypto::ring::default_provider().install_default();
+    DICTATION_PHASE.store(1, std::sync::atomic::Ordering::Relaxed);
+    let _phase_guard = DictationPhaseGuard;
 
     let pre_text = opts
         .pre_transcribed_text
@@ -3036,18 +3078,8 @@ async fn process_android_audio(
         .filter(|s| !s.is_empty())
         .unwrap_or("Swaralipi Keyboard");
 
-    let initial_audio_name = format!("{recording_id}.opus");
-    let _ = db::save_recording(
-        &db,
-        &recording_id,
-        &initial_audio_name,
-        duration_ms,
-        0,
-        false,
-        Some(app_pkg),
-        Some(app_name),
-    );
-
+    // Defer db::save_recording until STT finishes (and write local audio BEFORE inserting)
+    // so opening Swaralipi mid-Gemini never displays a ghost "(Empty output)" / unplayable card.
     // Encode audio immediately ONLY when uploading to cloud STT; local TinyASR paths
     // defer archival Opus encoding off the critical text-insertion path.
     let cloud_audio: Option<Vec<u8>> = if !use_local && !samples.is_empty() {
@@ -3276,6 +3308,37 @@ async fn process_android_audio(
         vec![lang.to_string()]
     };
 
+    // Persist audio file FIRST so the recording is immediately playable locally the moment its DB row exists.
+    let (saved_audio_name, saved_audio_size) = if let Some(ref pre) = cloud_audio {
+        let is_wav = pre.starts_with(b"RIFF");
+        let fname = if is_wav {
+            format!("{recording_id}.wav")
+        } else {
+            format!("{recording_id}.opus")
+        };
+        let mut sz = 0u64;
+        if let Ok(dir) = config::recordings_dir() {
+            let _ = std::fs::create_dir_all(&dir);
+            if std::fs::write(dir.join(&fname), pre).is_ok() {
+                sz = pre.len() as u64;
+            }
+        }
+        (fname, sz)
+    } else {
+        (format!("{recording_id}.opus"), 0u64)
+    };
+
+    let _ = db::save_recording(
+        &db,
+        &recording_id,
+        &saved_audio_name,
+        duration_ms,
+        saved_audio_size,
+        false,
+        Some(app_pkg),
+        Some(app_name),
+    );
+
     let transcription_try_id = db::save_transcription_try(
         &db,
         &recording_id,
@@ -3289,32 +3352,27 @@ async fn process_android_audio(
     )
     .unwrap_or(0);
 
-    // Spawn archival audio write + optional WebDAV sync asynchronously off the critical path.
-    if !samples.is_empty() || cloud_audio.is_some() {
+    // For local TinyASR paths (where cloud_audio was deferred), encode & write audio off the critical path.
+    // For cloud paths, audio is already written above — only trigger optional WebDAV sync.
+    if cloud_audio.is_none() && !samples.is_empty() {
         let rec_id_bg = recording_id.clone();
         let db_bg = db.clone();
         let cfg_bg = cfg.clone();
         tauri::async_runtime::spawn(async move {
-            let encoded_res = if let Some(pre) = cloud_audio {
-                let is_wav = pre.starts_with(b"RIFF");
-                (pre, is_wav)
-            } else {
-                tokio::task::spawn_blocking(move || {
-                    let opus = if sample_rate == 16000 {
-                        opus_encoder::encode_pcm_to_ogg_opus(&samples).unwrap_or_default()
-                    } else {
-                        Vec::new()
-                    };
-                    if !opus.is_empty() {
-                        (opus, false)
-                    } else {
-                        (wrap_pcm_as_wav(&pcm_bytes, sample_rate), true)
-                    }
-                })
-                .await
-                .unwrap_or_else(|_| (Vec::new(), false))
-            };
-            let (bytes, is_wav) = encoded_res;
+            let (bytes, is_wav) = tokio::task::spawn_blocking(move || {
+                let opus = if sample_rate == 16000 {
+                    opus_encoder::encode_pcm_to_ogg_opus(&samples).unwrap_or_default()
+                } else {
+                    Vec::new()
+                };
+                if !opus.is_empty() {
+                    (opus, false)
+                } else {
+                    (wrap_pcm_as_wav(&pcm_bytes, sample_rate), true)
+                }
+            })
+            .await
+            .unwrap_or_else(|_| (Vec::new(), false));
             if !bytes.is_empty() {
                 if let Ok(dir) = config::recordings_dir() {
                     let _ = std::fs::create_dir_all(&dir);
@@ -3323,8 +3381,7 @@ async fn process_android_audio(
                     } else {
                         format!("{rec_id_bg}.opus")
                     };
-                    let p = dir.join(&fname);
-                    if std::fs::write(&p, &bytes).is_ok() {
+                    if std::fs::write(dir.join(&fname), &bytes).is_ok() {
                         let sz = bytes.len() as i64;
                         let conn = db_bg.lock();
                         let _ = conn.execute(
@@ -3336,6 +3393,14 @@ async fn process_android_audio(
                         let _ = webdav::run_sync(&db_bg, &cfg_bg, &dir).await;
                     }
                 }
+            }
+        });
+    } else if cloud_audio.is_some() && cfg.webdav_enabled && cfg.webdav_auto_sync {
+        let db_bg = db.clone();
+        let cfg_bg = cfg.clone();
+        tauri::async_runtime::spawn(async move {
+            if let Ok(dir) = config::recordings_dir() {
+                let _ = webdav::run_sync(&db_bg, &cfg_bg, &dir).await;
             }
         });
     }
@@ -3360,6 +3425,7 @@ async fn process_android_audio(
         allow_p2,
         opts.selected_text.as_deref().filter(|s| !s.trim().is_empty()),
     ) {
+        DICTATION_PHASE.store(2, std::sync::atomic::Ordering::Relaxed);
         let meta_prompt = "You are an expert editor. Follow the user's spoken instruction to transform the input text. Output ONLY the transformed text without preamble or quotes.";
         let input_content = format!("User Instruction: {}\n\nInput Text:\n{}", transcript, sel);
         let provider = opts
@@ -3425,6 +3491,7 @@ async fn process_android_audio(
         });
 
         if should_post_process {
+            DICTATION_PHASE.store(2, std::sync::atomic::Ordering::Relaxed);
             let cm = context_mode.as_ref();
             let provider = opts
                 .phase2_provider
@@ -3483,6 +3550,7 @@ async fn process_android_audio(
                 }
             }
         } else if use_hybrid {
+            DICTATION_PHASE.store(2, std::sync::atomic::Ordering::Relaxed);
             let (hy_out, hy_prov, hy_model, hy_ms) =
                 run_hybrid_cleanup_mobile(&cfg, &transcript, &vocabulary).await;
             if !hy_prov.is_empty() && hy_out != transcript {
@@ -3516,6 +3584,10 @@ async fn process_android_audio(
         let conn = db.lock();
         let _ = db::sync_legacy_dictations_from_recordings(&conn);
     }
+    #[cfg(target_os = "android")]
+    {
+        let _ = jni_bridge::call_main_activity_static("notifyRecordingsChanged");
+    }
 
     ProcessAudioResult {
         recording_id,
@@ -3536,6 +3608,101 @@ fn get_action_prompt(action: &str) -> String {
         "email" => "You are a professional assistant. Rewrite this text into a polished, clear, and professional email message. Output ONLY the email body without preamble or quotes.".to_string(),
         _ => "Improve and format this text nicely. Output ONLY the result without preamble or quotes.".to_string(),
     }
+}
+
+#[derive(Debug, Default, serde::Deserialize)]
+struct TransformSelectionOptions {
+    #[serde(default)]
+    action: String,
+    #[serde(default)]
+    source_lang: Option<String>,
+    #[serde(default)]
+    target_lang: Option<String>,
+    #[serde(default)]
+    provider: Option<String>,
+    #[serde(default)]
+    model: Option<String>,
+    #[serde(default)]
+    custom_prompt: Option<String>,
+}
+
+fn friendly_lang_name(code: &str) -> &str {
+    match code.trim().to_ascii_lowercase().as_str() {
+        "bn" | "bn-in" => "Bengali (বাংলা)",
+        "en" | "en-us" | "en-in" => "English",
+        "hi" | "hi-in" => "Hindi (हिन्दी)",
+        "ar" => "Arabic (العربية)",
+        "es" => "Spanish (Español)",
+        "fr" => "French (Français)",
+        "de" => "German (Deutsch)",
+        "auto" | "" => "the detected source language",
+        other => other,
+    }
+}
+
+async fn transform_android_selection_v2(
+    selected_text: String,
+    opts: TransformSelectionOptions,
+) -> String {
+    if selected_text.trim().is_empty() {
+        return selected_text;
+    }
+    let cfg = config::load();
+    let prompt = if let Some(cp) = opts.custom_prompt.as_deref().filter(|s| !s.trim().is_empty()) {
+        cp.to_string()
+    } else if opts.action.eq_ignore_ascii_case("translate") {
+        let src = friendly_lang_name(opts.source_lang.as_deref().unwrap_or("auto"));
+        let dst = friendly_lang_name(opts.target_lang.as_deref().unwrap_or("en"));
+        format!(
+            "Translate the following text accurately and naturally from {src} into {dst}. Output ONLY the translated text without quotes, preamble, or explanations."
+        )
+    } else {
+        get_action_prompt(&opts.action)
+    };
+
+    let req_prov = opts
+        .provider
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty() && *s != "auto")
+        .map(|s| s.to_ascii_lowercase());
+    let req_model = opts
+        .model
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty());
+
+    if let Some(prov) = req_prov {
+        let res = match prov.as_str() {
+            "gemini" if cfg.has_gemini_key() => {
+                let raw_m = req_model.unwrap_or("gemini-3.8-flash");
+                let m = model_registry::migrate_legacy_model("gemini", raw_m).unwrap_or(raw_m);
+                gemini::post_process(&cfg, m, &prompt, &selected_text, None).await
+            }
+            "groq" if cfg.has_api_key() => {
+                let m = req_model.unwrap_or("openai/gpt-oss-120b");
+                groq::post_process(&cfg, m, &prompt, &selected_text).await
+            }
+            "cerebras" if cfg.has_cerebras_key() => {
+                let m = req_model.unwrap_or_else(|| {
+                    if cfg.cerebras_model.trim().is_empty() {
+                        groq::DEFAULT_CEREBRAS_MODEL
+                    } else {
+                        cfg.cerebras_model.trim()
+                    }
+                });
+                groq::cerebras_post_process(&cfg, m, &prompt, &selected_text).await
+            }
+            _ => Err(anyhow::anyhow!("Requested provider unavailable")),
+        };
+        if let Ok(out) = res {
+            if !out.trim().is_empty() {
+                return out;
+            }
+        }
+    }
+
+    transform_android_selection(selected_text, opts.action, Some(prompt)).await
 }
 
 async fn transform_android_selection(
@@ -3926,6 +4093,25 @@ pub mod jni_bridge {
     }
 
     #[no_mangle]
+    pub extern "system" fn Java_com_swaralipi_app_SwaralipiBridge_transformSelectedTextV2(
+        mut env: JNIEnv,
+        _class: JClass,
+        selected_text: JString,
+        options_json: JString,
+    ) -> jstring {
+        let sel: String = env.get_string(&selected_text).map(|s| s.into()).unwrap_or_default();
+        let opt_str: String = env.get_string(&options_json).map(|s| s.into()).unwrap_or_default();
+        let opts: TransformSelectionOptions = serde_json::from_str(&opt_str).unwrap_or_default();
+
+        let transformed = tauri::async_runtime::block_on(async move {
+            transform_android_selection_v2(sel, opts).await
+        });
+
+        let out = env.new_string(&transformed).unwrap_or_else(|_| env.new_string("").unwrap());
+        out.into_raw()
+    }
+
+    #[no_mangle]
     pub extern "system" fn Java_com_swaralipi_app_SwaralipiBridge_rerunPhase2(
         mut env: JNIEnv,
         _class: JClass,
@@ -3992,6 +4178,14 @@ pub mod jni_bridge {
         let json_str = get_context_modes_json();
         let out = env.new_string(&json_str).unwrap_or_else(|_| env.new_string("").unwrap());
         out.into_raw()
+    }
+
+    #[no_mangle]
+    pub extern "system" fn Java_com_swaralipi_app_SwaralipiBridge_getDictationPhase(
+        _env: JNIEnv,
+        _class: JClass,
+    ) -> jint {
+        DICTATION_PHASE.load(std::sync::atomic::Ordering::Relaxed) as jint
     }
 
     #[no_mangle]
@@ -4273,6 +4467,9 @@ pub fn run() {
             delete_recording_v2,
             toggle_recording_pinned,
             get_recording_audio_bytes,
+            get_audio_storage_stats,
+            prune_local_audio_now,
+            auto_prune_local_audio,
             list_context_modes,
             get_context_mode,
             save_context_mode,

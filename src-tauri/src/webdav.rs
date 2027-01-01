@@ -650,7 +650,8 @@ pub async fn run_sync(db: &Db, cfg: &Config, recordings_dir: &Path) -> Result<Sy
         let db = db.clone();
         let recordings_dir = recordings_dir.to_path_buf();
         let sync_audio = cfg.webdav_sync_audio;
-        let remote_audio_exists = remote_audio.contains(&format!("{}.opus", rec.id));
+        let remote_audio_exists = remote_audio.contains(&format!("{}.opus", rec.id))
+            || remote_audio.contains(&format!("{}.wav", rec.id));
 
         async move {
             let rec_id = rec.id.clone();
@@ -801,14 +802,19 @@ pub async fn run_sync(db: &Db, cfg: &Config, recordings_dir: &Path) -> Result<Sy
                         );
                     }
 
-                    // Download audio if audio sync enabled
+                    // Download audio if audio sync enabled (check .opus first, then .wav fallback)
                     if sync_audio {
                         let local_opus = recordings_dir.join(format!("{}.opus", payload.id));
                         let local_wav = recordings_dir.join(format!("{}.wav", payload.id));
                         if !local_opus.exists() && !local_wav.exists() {
-                            let remote_audio_path = format!("audio/{}.opus", payload.id);
-                            if let Ok(audio_bytes) = client.get_file(&remote_audio_path).await {
+                            let remote_opus = format!("audio/{}.opus", payload.id);
+                            if let Ok(audio_bytes) = client.get_file(&remote_opus).await {
                                 let _ = std::fs::write(&local_opus, audio_bytes);
+                            } else {
+                                let remote_wav = format!("audio/{}.wav", payload.id);
+                                if let Ok(audio_bytes) = client.get_file(&remote_wav).await {
+                                    let _ = std::fs::write(&local_wav, audio_bytes);
+                                }
                             }
                         }
                     }
@@ -824,6 +830,11 @@ pub async fn run_sync(db: &Db, cfg: &Config, recordings_dir: &Path) -> Result<Sy
     {
         let conn = db.lock();
         let _ = db::sync_legacy_dictations_from_recordings(&conn);
+    }
+
+    // Piggyback local audio retention right after cloud sync (zero background timers / battery drain)
+    if cfg.audio_retention_enabled {
+        let _ = db::prune_local_audio_files(db, cfg, recordings_dir, false);
     }
 
     // (C) Non-destructively merge remote profile fields (DP/name) then backup encrypted credentials

@@ -389,6 +389,19 @@ pub struct Config {
     /// "auto" (default: follows configured API keys / active Context Mode) | "groq" | "cerebras" | "gemini".
     #[serde(default = "default_smart_hybrid_cleaner_provider")]
     pub smart_hybrid_cleaner_provider: String,
+
+    /// Automatically remove old local audio files (while keeping ALL transcripts/DB/history).
+    /// Runs ONLY on app launch/resume and after cloud sync (zero idle battery drain).
+    #[serde(default = "default_audio_retention_enabled")]
+    pub audio_retention_enabled: bool,
+
+    /// Maximum number of unpinned local audio files to retain on disk.
+    #[serde(default = "default_audio_retention_max_local_files")]
+    pub audio_retention_max_local_files: u32,
+
+    /// Never auto-prune local audio files for pinned recordings.
+    #[serde(default = "default_audio_retention_keep_pinned")]
+    pub audio_retention_keep_pinned: bool,
 }
 
 fn default_active_context_mode_id() -> i64 { 1 }
@@ -414,6 +427,27 @@ fn default_tinyasr_idle_unload_secs() -> u64 {
 }
 fn default_smart_hybrid_cleaner_provider() -> String { "auto".to_string() }
 fn default_android_live_typing() -> bool { true }
+fn default_audio_retention_enabled() -> bool {
+    #[cfg(target_os = "android")]
+    {
+        true
+    }
+    #[cfg(not(target_os = "android"))]
+    {
+        false
+    }
+}
+fn default_audio_retention_max_local_files() -> u32 {
+    #[cfg(target_os = "android")]
+    {
+        20
+    }
+    #[cfg(not(target_os = "android"))]
+    {
+        100
+    }
+}
+fn default_audio_retention_keep_pinned() -> bool { true }
 
 
 fn default_polish_hotkey() -> String {
@@ -744,6 +778,9 @@ impl Default for Config {
             smart_hybrid_cleaner_provider: default_smart_hybrid_cleaner_provider(),
             avatar_data_url: String::new(),
             android_live_typing: default_android_live_typing(),
+            audio_retention_enabled: default_audio_retention_enabled(),
+            audio_retention_max_local_files: default_audio_retention_max_local_files(),
+            audio_retention_keep_pinned: default_audio_retention_keep_pinned(),
         }
     }
 }

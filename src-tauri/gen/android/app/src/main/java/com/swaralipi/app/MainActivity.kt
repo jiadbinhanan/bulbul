@@ -103,6 +103,17 @@ class MainActivity : TauriActivity() {
     fun refreshFloatingBubble() {
       SwaralipiAccessibilityService.refreshBubbleState()
     }
+
+    @JvmStatic
+    fun notifyRecordingsChanged() {
+      val ctx = instance ?: return
+      ctx.runOnUiThread {
+        ctx.webView?.evaluateJavascript(
+          "window.dispatchEvent(new Event('swaralipi-recordings-changed'));",
+          null,
+        )
+      }
+    }
   }
 
   private var configObserver: FileObserver? = null
@@ -198,6 +209,10 @@ class MainActivity : TauriActivity() {
     applyBarAppearance()
     // System keyboard (IME) is primary and does not require accessibility or overlay.
     hidePermissionBanner()
+    webView?.evaluateJavascript(
+      "window.dispatchEvent(new Event('swaralipi-app-resume'));",
+      null,
+    )
   }
 
   override fun onDestroy() {

@@ -768,3 +768,95 @@
   - `PROGRESS.md`
 - **Deviations from the prompt:** None; uncommitted pending explicit user approval to commit and push with `[android only]`.
 - **Ready for next phase?** Yes — ready to commit with `[android only]` and push `main` so only Android APK rebuilds and Windows CI is skipped.
+
+## Phase 7(r) — Overlay Stability & Edge-Anchored Expanding Pill, Real-Time Transcribing/Polishing States, Cancel Discard, Refined Logo-Color Waves, Previous-IME Restore, Newline Key & Dropdown Arrows (+ Plans)
+- **Phase / Status:** Phase 7(r) — PASS (Static Kotlin/Rust audits, `npm run build`, and `42/42` Rust unit tests passed; Android Gradle APK build awaiting user approval to commit/push)
+- **Commands run:**
+  - Color extraction on `src-tauri\gen\android\app\src\main\res\drawable-nodpi\swaralipi_logo.png`
+  - Node.js static audit across 5 Kotlin files + `src-tauri/src/mobile.rs` (delimiters, self-refs, local `@Volatile`, residual `G`/`Gboard` UI text)
+  - `npm run build`
+  - `cargo test --manifest-path "src-tauri\Cargo.toml" --offline --lib`
+  - `git status --short`
+- **Key output:**
+  - **Overlay disappearing & Quick Menu vanishing fix (`SwaralipiAccessibilityService.kt`):** Ignored transient `TYPE_WINDOW_STATE_CHANGED` / `TYPE_VIEW_CLICKED` events from system UI, IME, and our own overlay/QuickMenu window so they can no longer clear `focusedEditable`. Locked `shouldShowBubble()` open while `dictationRunning || overlay.isQuickMenuOpen()`, scanned all `TYPE_APPLICATION` windows for active editor focus, and raised `HIDE_GRACE_MS` to `450 ms`.
+  - **Edge-anchored expanding Overlay Pill & Logo-Color Gradient (`FloatingBubbleOverlay.kt`, `SwaralipiForegroundService.kt`):**
+    - Styled idle bubble outer ring with the extracted `swaralipi_logo.png` gradient (`#002D72` -> `#0099FF` -> `#00E0FF` -> `#00F0E0` -> `#0047A0`).
+    - Bubble smoothly expands inward into a pill (`242.dp` recording, `212.dp` status) keeping the logo pinned strictly on the phone edge side (left edge if bubble is on the left, right edge if on the right).
+    - Recording pill shows 3 smooth audio-reactive wave lines (orange + cyan + aqua, flat on silence, taller with loudness), live `00:00` timer, and a `✕` Cancel button (discards audio immediately with zero save/DB/history write). Tapping anywhere else stops recording and displays live `Transcribing…` -> `Polishing…` -> `Done ✓` (or concise error message) before collapsing cleanly back to idle.
+    - Updated `SwaralipiForegroundService` to honor the active Context Mode's `stt_provider`, `stt_model`, `phase2_enabled`, `phase2_provider`, `phase2_model`, and `hybrid_cleanup_enabled` instead of overriding with global config.
+  - **Real-time Phase Polling (`src-tauri/src/mobile.rs`, `SwaralipiBridge.kt`):** Added atomic `DICTATION_PHASE` (`0=idle`, `1=transcribing`, `2=polishing`) with RAII `DictationPhaseGuard` and exported `getDictationPhase` JNI method, polled every `120 ms` by both the overlay service and keyboard IME.
+  - **Keyboard Refinements (`SwaralipiInputMethodService.kt`):**
+    - Removed the 18 vertical disco bars in `MorphingVoicePillButton`; replaced with 4 clean thin overlapping sine waves (Swaralipi orange `#EB8552` + logo blue/cyan/aqua colors), flat on silence (`< 0.025`) and proportionally taller with loudness (`raw^0.56`), framed by a sleek logo-color gradient border.
+    - Added live `Transcribing…` / `Polishing…` status text and a compact `✕ Cancel` pill directly below the recording pill (discards immediately with zero save).
+    - Restored `switchToPreviousInputMethod()` first (API 28+; `switchToLastInputMethod` on older APIs) so returning restores the exact previous keyboard & subtype (e.g., Gboard ABC-Bangla), and removed all `"G"` / `"Gboard"` text labels across Voice Deck, Typing Deck, and History Drawer.
+    - Added dedicated Newline (`↵`) key in the Voice Deck punctuation strip (`handleNewline()` commits `\n` cleanly without submitting chat) and `Icons.Default.ArrowDropDown` chevrons on all 5 dropdown ribbon chips (`Context Mode`, `Engine`, `Phase 2`, `Language`, `Vocab`).
+  - **Planning Artifact (not yet implemented):** Created `swaralipi_selection_p2_and_audio_retention_plan.md` covering (1) Special Selected-Text Phase 2 Action & Translate (`From -> To`) System, and (2) Configurable Local Audio Retention (`audio_retention_max_local_files`, `keep_pinned`, `cloud_only` / `text_only` + Koofr/WebDAV recovery).
+  - **Verification:** All 6 audited files passed (`curly: 0 paren: 0 selfRefs: 0 localVols: 0`); `UI G/Gboard hits: 0`; `npm run build` exited 0 (`2.78s`); `cargo test --offline --lib` passed all `42/42` tests (`3.87s`). No `git commit` or `git push` executed per user rule.
+- **Files created or changed:**
+  - `src-tauri/src/mobile.rs`
+  - `src-tauri/gen/android/app/src/main/java/com/swaralipi/app/SwaralipiBridge.kt`
+  - `src-tauri/gen/android/app/src/main/java/com/swaralipi/app/SwaralipiAccessibilityService.kt`
+  - `src-tauri/gen/android/app/src/main/java/com/swaralipi/app/FloatingBubbleOverlay.kt`
+  - `src-tauri/gen/android/app/src/main/java/com/swaralipi/app/SwaralipiForegroundService.kt`
+  - `src-tauri/gen/android/app/src/main/java/com/swaralipi/app/SwaralipiInputMethodService.kt`
+  - `PROGRESS.md`
+- **Deviations from the prompt:** None; uncommitted awaiting explicit user approval to commit/push.
+- **Ready for next phase?** Yes — Android-only changes (`paths:` filters from Phase 7(q) will automatically skip Windows CI when pushed).
+
+
+## Phase 7(s) — Battery-Friendly Local Audio Retention, Selection Phase 2 Translate/Transform, Real Target App Name, Delete Icon Fix, Live Resume Refresh & Slow-Gemini Race Fix
+- **Phase / Status:** Phase 7(s) — PASS (Static Kotlin/Rust/JNI audit, `npm run build`, `42/42` Rust unit tests, and Windows desktop `cargo build --offline --features custom-protocol` all passed; Android Gradle/NDK APK compilation cannot run in this Windows sandbox and awaits GitHub Actions CI after user-approved push)
+- **Commands run:**
+  - `git diff -- "src-tauri\src\mobile.rs"` / `"config.rs"` / `"desktop.rs"` / `"webdav.rs"` / `"MainActivity.kt"` / `"SwaralipiBridge.kt"` / `"SwaralipiInputMethodService.kt"`
+  - Node.js static audit across 6 Kotlin files + `src-tauri/src/mobile.rs` (delimiters, self-refs, local `@Volatile`, bare serde derives, residual `G`/`Gboard` labels, `Swaralipi Keyboard` fallback check, JNI symbol parity, `MainActivity` `@JvmStatic` parity)
+  - `npm run build`
+  - `cargo test --manifest-path "src-tauri\Cargo.toml" --offline --lib`
+  - `cargo build --manifest-path "src-tauri\Cargo.toml" --offline --features custom-protocol`
+  - `git status --short`
+- **Key output:**
+  - **Battery-Friendly Local Audio Retention & Cloud Recovery (`config.rs`, `db.rs`, `webdav.rs`, `desktop.rs`, `mobile.rs`, `App.jsx`, `SettingsView.jsx`, `RecordingCardV2.jsx`, `HomeHistoryV2.css`):**
+    - Zero background timers or polling loops: auto-prune runs ONLY on app launch/resume (`swaralipi-app-resume`, 5-min debounced in `App.jsx`, with proper listener cleanup) and piggybacked at the end of `webdav::run_sync()`.
+    - Added config keys: `audio_retention_enabled` (default `true` on Android, `false` on desktop), `audio_retention_max_local_files` (`20` Android / `100` desktop; UI presets `10/20/50/100`), `audio_retention_keep_pinned` (`true`).
+    - Added `AudioStorageStats`, `AudioPruneResult`, `FullRecordingDetail.audio_state` (`local` / `cloud_only` / `text_only`), `compute_audio_state()`, `audio_storage_stats()`, and `prune_local_audio_files()` preserving ALL SQLite transcripts, tries, metadata, and stats while deleting only old local media files.
+    - Added `.wav` fallback checks alongside `.opus` in `webdav.rs` (`remote_audio_exists` and download fallback) and `get_recording_audio_bytes` in both `desktop.rs` and `mobile.rs`.
+    - Registered `get_audio_storage_stats`, `prune_local_audio_now`, and `auto_prune_local_audio` in both `desktop.rs` and `mobile.rs`.
+    - Added the **Local Audio Storage & Retention** UI inside `PaneCloudSync` in `SettingsView.jsx` (auto-prune toggle, max-files dropdown, keep-pinned toggle, live local/cloud-only/text-only stats, `Prune Now`, and `Refresh`).
+    - Updated `RecordingCardV2.jsx` to surface `cloud_only` (`"☁ Download & Play"`), `text_only` (`"Text only · local audio pruned to save space"`), and inline audio errors.
+  - **Selected-Text Special Phase 2 Action & Translate (`From → To`) System (`mobile.rs`, `SwaralipiBridge.kt`, `SwaralipiInputMethodService.kt`):**
+    - Added `TransformSelectionOptions`, `friendly_lang_name`, `transform_android_selection_v2`, and JNI export `transformSelectedTextV2` (plus `safeTransformSelectedTextV2` in Kotlin).
+    - Fixed an Android-only Rust compile bug caught during audit: changed `#[derive(Debug, Default, Deserialize)]` on `TransformSelectionOptions` in `mobile.rs:3613` to `#[derive(Debug, Default, serde::Deserialize)]`.
+    - Upgraded `SelectionActionBar` with `Polish`, `Email`, `Code`, expandable `Translate ▾` (`From` source cycle + `To` language pills), inline Phase 2 model selector (`Mode` / `3.5 Lite` / `3.8 Flash` / `4 Hydrogen` / `Groq 120B` / `Cerebras`), `Translating…` / `Polishing…` live feedback, and `↩ Undo` restoration (`handleUndoTransform`).
+  - **Real Target App Name in History (`SwaralipiInputMethodService.kt`):**
+    - Added `resolveTargetAppName(pkg)` using `PackageManager` (+ friendly fallback map and `SwaralipiAccessibilityService.targetPackage`) replacing hardcoded `"Swaralipi Keyboard"` (now used only when `pkg` is blank or `"android.ime"`).
+  - **Delete Icon Visibility Fix (`src/views/HomeHistoryV2.css`):**
+    - Fixed `.btn-icon-v2` with `padding: 0; width: 32px; height: 32px; min-width: 32px; min-height: 32px; flex-shrink: 0;` and `.btn-icon-v2 svg { width: 15px; height: 15px; flex-shrink: 0; display: block; }` so the global button padding no longer crushes the trash icon.
+  - **Instant Home & History Refresh (`MainActivity.kt`, `mobile.rs`, `HomeView.jsx`, `HistoryView.jsx`):**
+    - Added `@JvmStatic fun notifyRecordingsChanged()` (called from `mobile.rs` after dictation sync) and dispatched `swaralipi-app-resume` inside `MainActivity.onResume()`.
+    - Wired `HomeView.jsx` and `HistoryView.jsx` to refresh on `focus`, `visibilitychange`, `swaralipi-app-resume`, `swaralipi-recordings-changed`, and `swaralipi-status` (`done`).
+  - **Slow Gemini Race Fix (`mobile.rs`):**
+    - Deferred `db::save_recording` until after STT completes and persisted cloud audio BEFORE inserting the DB row, eliminating premature `"(Empty output)"` cards, unplayable audio, and mid-flight Koofr download failures.
+  - **Verification:**
+    - Static audit passed: all 6 Kotlin files `curly:0 paren:0 selfRefs:0 localVols:0`; `mobile.rs bare serde derives: 0`; `IME UI G/Gboard hits: 0`; `IME 'Swaralipi Keyboard' hits: 1` (fallback only); `JNI missing symbols: 0`; `MainActivity missing @JvmStatic: 0`.
+    - `npm run build` exited 0 (`2.18s`).
+    - `cargo test --offline --lib` exited 0 (`42 passed; 0 failed`, `3.37s`).
+    - `cargo build --offline --features custom-protocol` exited 0 (`55.93s`).
+    - No `git commit` or `git push` executed per `AGENTS.md` manual approval rule.
+- **Files created or changed:**
+  - `src-tauri/src/config.rs`
+  - `src-tauri/src/db.rs`
+  - `src-tauri/src/webdav.rs`
+  - `src-tauri/src/desktop.rs`
+  - `src-tauri/src/mobile.rs`
+  - `src-tauri/gen/android/app/src/main/java/com/swaralipi/app/MainActivity.kt`
+  - `src-tauri/gen/android/app/src/main/java/com/swaralipi/app/SwaralipiBridge.kt`
+  - `src-tauri/gen/android/app/src/main/java/com/swaralipi/app/SwaralipiInputMethodService.kt`
+  - `src/App.jsx`
+  - `src/views/SettingsView.jsx`
+  - `src/views/HomeView.jsx`
+  - `src/views/HistoryView.jsx`
+  - `src/views/HomeHistoryV2.css`
+  - `src/components/RecordingCardV2.jsx`
+  - `PROGRESS.md`
+  - *(Plus uncommitted `Phase 7(r)` changes in `FloatingBubbleOverlay.kt`, `SwaralipiAccessibilityService.kt`, `SwaralipiForegroundService.kt`)*
+- **Deviations from the prompt:** None. Combined all requested retention, Phase 2 selection/translate, and bug fixes into a single phase (`Phase 7(s)`).
+- **Ready for next phase?** Yes — `Phase 7(r)` and `Phase 7(s)` are both verified locally and awaiting explicit user approval to commit and push (note: both Android and Windows CI workflows will trigger unless `[android only]` is requested in the commit message).

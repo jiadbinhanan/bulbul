@@ -80,26 +80,39 @@ export default function RecordingCardV2({
 
   // Audio player state
   const [audioUrl, setAudioUrl] = useState(null);
+  const [audioLoading, setAudioLoading] = useState(false);
+  const [audioError, setAudioError] = useState("");
+  const [audioState, setAudioState] = useState(rec.audio_state || "local");
   const [isPlaying, setIsPlaying] = useState(false);
   const [currentTime, setCurrentTime] = useState(0);
   const [audioDuration, setAudioDuration] = useState(recording.duration_ms / 1000);
   const audioRef = useRef(null);
 
+  useEffect(() => {
+    setAudioState(rec.audio_state || "local");
+  }, [rec.audio_state]);
+
   async function togglePlayAudio() {
     if (!audioUrl) {
+      setAudioLoading(true);
+      setAudioError("");
       try {
         const dataUri = await invoke("get_recording_audio_bytes", {
           recordingId: recording.id,
         });
         setAudioUrl(dataUri);
+        setAudioState("local");
         setTimeout(() => {
           if (audioRef.current) {
-            audioRef.current.play();
+            audioRef.current.play().catch(() => {});
             setIsPlaying(true);
           }
         }, 50);
       } catch (err) {
-        console.error("Failed to load audio bytes:", err);
+        const msg = typeof err === "string" ? err : err?.message || "Audio unavailable";
+        setAudioError(msg);
+      } finally {
+        setAudioLoading(false);
       }
       return;
     }
@@ -109,7 +122,7 @@ export default function RecordingCardV2({
         audioRef.current.pause();
         setIsPlaying(false);
       } else {
-        audioRef.current.play();
+        audioRef.current.play().catch(() => {});
         setIsPlaying(true);
       }
     }
@@ -204,44 +217,64 @@ export default function RecordingCardV2({
         </div>
       </div>
 
-      {/* Built-in Audio Player */}
-      <div className="inline-audio-player">
-        <button
-          type="button"
-          className="audio-play-btn"
-          onClick={togglePlayAudio}
-          title={isPlaying ? "Pause" : "Play recording"}
-        >
-          {isPlaying ? "⏸" : "▶"}
-        </button>
+      {/* Built-in Audio Player / Retention State */}
+      {audioState === "text_only" && !audioUrl ? (
+        <div className="audio-state-bar">
+          <span>Text only · local audio pruned to save space</span>
+        </div>
+      ) : audioState === "cloud_only" && !audioUrl ? (
+        <div className="audio-state-bar">
+          <span>Stored in cloud backup (local audio pruned)</span>
+          <button
+            type="button"
+            className="btn-rerun"
+            disabled={audioLoading}
+            onClick={togglePlayAudio}
+          >
+            {audioLoading ? "Downloading…" : "☁ Download & Play"}
+          </button>
+        </div>
+      ) : (
+        <div className="inline-audio-player">
+          <button
+            type="button"
+            className="audio-play-btn"
+            disabled={audioLoading}
+            onClick={togglePlayAudio}
+            title={isPlaying ? "Pause" : "Play recording"}
+          >
+            {audioLoading ? "…" : isPlaying ? "⏸" : "▶"}
+          </button>
 
-        <input
-          type="range"
-          min={0}
-          max={audioDuration || 1}
-          step={0.1}
-          value={currentTime}
-          onChange={(e) => {
-            const t = parseFloat(e.target.value);
-            setCurrentTime(t);
-            if (audioRef.current) audioRef.current.currentTime = t;
-          }}
-          className="audio-track-slider"
-        />
-
-        <span className="audio-time-label">
-          {formatSecs(currentTime)} / {formatSecs(audioDuration)}
-        </span>
-
-        {audioUrl && (
-          <audio
-            ref={audioRef}
-            src={audioUrl}
-            onTimeUpdate={handleAudioTimeUpdate}
-            onEnded={handleAudioEnded}
+          <input
+            type="range"
+            min={0}
+            max={audioDuration || 1}
+            step={0.1}
+            value={currentTime}
+            onChange={(e) => {
+              const t = parseFloat(e.target.value);
+              setCurrentTime(t);
+              if (audioRef.current) audioRef.current.currentTime = t;
+            }}
+            className="audio-track-slider"
           />
-        )}
-      </div>
+
+          <span className="audio-time-label">
+            {formatSecs(currentTime)} / {formatSecs(audioDuration)}
+          </span>
+
+          {audioUrl && (
+            <audio
+              ref={audioRef}
+              src={audioUrl}
+              onTimeUpdate={handleAudioTimeUpdate}
+              onEnded={handleAudioEnded}
+            />
+          )}
+        </div>
+      )}
+      {audioError && <div className="audio-error-text">{audioError}</div>}
 
       {/* Phase selection and Try selector */}
       <div className="phase-selection-bar">
@@ -372,7 +405,9 @@ export default function RecordingCardV2({
           </button>
         </div>
 
-        <div className="text-body-v2">{displayText || "(Empty output)"}</div>
+        <div className="text-body-v2">
+          {displayText || (transcription_tries.length === 0 ? "(No transcript captured — tap Re-Transcribe Audio to retry)" : "(Empty output)")}
+        </div>
 
         {activePhase === "phase2" && currentPostTry?.prompt_snapshot && (
           <div className="prompt-snapshot-tag">

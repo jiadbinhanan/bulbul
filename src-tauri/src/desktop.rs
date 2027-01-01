@@ -3086,20 +3086,49 @@ async fn get_recording_audio_bytes(
         return Ok(format!("data:audio/wav;base64,{b64}"));
     }
 
-    // On-demand fetch from WebDAV cloud if enabled
+    // On-demand fetch from WebDAV cloud if enabled (try .opus, then .wav)
     let cfg = config::load();
     if cfg.webdav_enabled {
         if let Ok(client) = webdav::WebdavClient::from_config(&cfg) {
-            let remote_audio = format!("audio/{recording_id}.opus");
-            if let Ok(bytes) = client.get_file(&remote_audio).await {
+            let remote_opus = format!("audio/{recording_id}.opus");
+            if let Ok(bytes) = client.get_file(&remote_opus).await {
                 let _ = std::fs::write(&opus_path, &bytes);
                 let b64 = BASE64.encode(&bytes);
                 return Ok(format!("data:audio/ogg;base64,{b64}"));
             }
+            let remote_wav = format!("audio/{recording_id}.wav");
+            if let Ok(bytes) = client.get_file(&remote_wav).await {
+                let _ = std::fs::write(&wav_path, &bytes);
+                let b64 = BASE64.encode(&bytes);
+                return Ok(format!("data:audio/wav;base64,{b64}"));
+            }
         }
     }
 
-    Err("Audio file not found".to_string())
+    Err("Audio file not found locally or in cloud backup.".to_string())
+}
+
+#[tauri::command]
+fn get_audio_storage_stats(app: AppHandle) -> Result<db::AudioStorageStats, String> {
+    let db = &app.state::<AppState>().db;
+    let dir = config::recordings_dir().map_err(|e| format!("{e:#}"))?;
+    Ok(db::audio_storage_stats(db, &dir))
+}
+
+#[tauri::command]
+fn prune_local_audio_now(app: AppHandle) -> Result<db::AudioPruneResult, String> {
+    let db = &app.state::<AppState>().db;
+    let cfg = config::load();
+    let dir = config::recordings_dir().map_err(|e| format!("{e:#}"))?;
+    Ok(db::prune_local_audio_files(db, &cfg, &dir, true))
+}
+
+#[tauri::command]
+fn auto_prune_local_audio(app: AppHandle) -> Result<db::AudioPruneResult, String> {
+    let db = &app.state::<AppState>().db;
+    let cfg = config::load();
+    let dir = config::recordings_dir().map_err(|e| format!("{e:#}"))?;
+    Ok(db::prune_local_audio_files(db, &cfg, &dir, false))
 }
 
 #[tauri::command]
@@ -3735,6 +3764,9 @@ pub fn run() {
             delete_context_mode,
             set_active_context_mode,
             get_recording_audio_bytes,
+            get_audio_storage_stats,
+            prune_local_audio_now,
+            auto_prune_local_audio,
             rerun_transcription,
             rerun_post_process,
             test_webdav_connection,

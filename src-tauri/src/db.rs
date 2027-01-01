@@ -2550,10 +2550,169 @@ pub struct ContextModeRow {
 }
 
 #[derive(Debug, Serialize, Deserialize, Clone)]
+pub struct AudioStorageStats {
+    pub local_file_count: u64,
+    pub total_bytes: u64,
+    pub cloud_only_count: u64,
+    pub text_only_count: u64,
+}
+
+#[derive(Debug, Serialize, Deserialize, Clone)]
+pub struct AudioPruneResult {
+    pub deleted_files: u64,
+    pub freed_bytes: u64,
+}
+
+#[derive(Debug, Serialize, Deserialize, Clone)]
 pub struct FullRecordingDetail {
     pub recording: RecordingRow,
     pub transcription_tries: Vec<TranscriptionTryRow>,
     pub post_process_tries: Vec<PostProcessTryRow>,
+    /// "local" | "cloud_only" | "text_only"
+    #[serde(default)]
+    pub audio_state: String,
+}
+
+pub fn compute_audio_state(
+    recordings_dir: Option<&std::path::Path>,
+    id: &str,
+    synced_at: Option<i64>,
+    remote_etag: Option<&str>,
+) -> String {
+    if let Some(dir) = recordings_dir {
+        if dir.join(format!("{id}.opus")).exists() || dir.join(format!("{id}.wav")).exists() {
+            return "local".to_string();
+        }
+    }
+    if synced_at.is_some() || remote_etag.is_some() {
+        "cloud_only".to_string()
+    } else {
+        "text_only".to_string()
+    }
+}
+
+pub fn audio_storage_stats(db: &Db, recordings_dir: &std::path::Path) -> AudioStorageStats {
+    let mut stats = AudioStorageStats {
+        local_file_count: 0,
+        total_bytes: 0,
+        cloud_only_count: 0,
+        text_only_count: 0,
+    };
+    let conn = db.lock();
+    let Ok(mut stmt) = conn.prepare(
+        "SELECT id, remote_etag, synced_at FROM recordings WHERE deleted_at IS NULL",
+    ) else {
+        return stats;
+    };
+    let rows = stmt
+        .query_map([], |r| {
+            Ok((
+                r.get::<_, String>(0)?,
+                r.get::<_, Option<String>>(1)?,
+                r.get::<_, Option<i64>>(2)?,
+            ))
+        })
+        .ok();
+    if let Some(iter) = rows {
+        for item in iter.flatten() {
+            let (id, etag, synced_at) = item;
+            let opus = recordings_dir.join(format!("{id}.opus"));
+            let wav = recordings_dir.join(format!("{id}.wav"));
+            if opus.exists() {
+                stats.local_file_count += 1;
+                stats.total_bytes += std::fs::metadata(&opus).map(|m| m.len()).unwrap_or(0);
+            } else if wav.exists() {
+                stats.local_file_count += 1;
+                stats.total_bytes += std::fs::metadata(&wav).map(|m| m.len()).unwrap_or(0);
+            } else if synced_at.is_some() || etag.is_some() {
+                stats.cloud_only_count += 1;
+            } else {
+                stats.text_only_count += 1;
+            }
+        }
+    }
+    stats
+}
+
+/// Removes old local audio media files beyond `cfg.audio_retention_max_local_files`
+/// while preserving ALL SQLite transcripts, tries, metadata, and stats.
+/// Safety: when WebDAV sync is enabled and `force == false`, only already-synced
+/// recordings are auto-pruned so audio remains recoverable from the cloud.
+pub fn prune_local_audio_files(
+    db: &Db,
+    cfg: &crate::config::Config,
+    recordings_dir: &std::path::Path,
+    force: bool,
+) -> AudioPruneResult {
+    let mut res = AudioPruneResult {
+        deleted_files: 0,
+        freed_bytes: 0,
+    };
+    if !force && !cfg.audio_retention_enabled {
+        return res;
+    }
+    let keep_n = cfg.audio_retention_max_local_files as usize;
+    let keep_pinned = cfg.audio_retention_keep_pinned;
+    let require_synced = cfg.webdav_enabled && !force;
+
+    let candidates: Vec<(String, bool, Option<String>, Option<i64>)> = {
+        let conn = db.lock();
+        let Ok(mut stmt) = conn.prepare(
+            "SELECT id, is_pinned, remote_etag, synced_at
+             FROM recordings
+             WHERE deleted_at IS NULL
+             ORDER BY created_at DESC",
+        ) else {
+            return res;
+        };
+        stmt.query_map([], |r| {
+            Ok((
+                r.get::<_, String>(0)?,
+                r.get::<_, i64>(1)? != 0,
+                r.get::<_, Option<String>>(2)?,
+                r.get::<_, Option<i64>>(3)?,
+            ))
+        })
+        .ok()
+        .map(|it| it.flatten().collect())
+        .unwrap_or_default()
+    };
+
+    let mut kept_local = 0usize;
+    for (id, is_pinned, etag, synced_at) in candidates {
+        let opus = recordings_dir.join(format!("{id}.opus"));
+        let wav = recordings_dir.join(format!("{id}.wav"));
+        let has_opus = opus.exists();
+        let has_wav = wav.exists();
+        if !has_opus && !has_wav {
+            continue;
+        }
+        if keep_pinned && is_pinned {
+            continue;
+        }
+        if kept_local < keep_n {
+            kept_local += 1;
+            continue;
+        }
+        if require_synced && synced_at.is_none() && etag.is_none() {
+            continue;
+        }
+        if has_opus {
+            let sz = std::fs::metadata(&opus).map(|m| m.len()).unwrap_or(0);
+            if std::fs::remove_file(&opus).is_ok() {
+                res.deleted_files += 1;
+                res.freed_bytes += sz;
+            }
+        }
+        if has_wav {
+            let sz = std::fs::metadata(&wav).map(|m| m.len()).unwrap_or(0);
+            if std::fs::remove_file(&wav).is_ok() {
+                res.deleted_files += 1;
+                res.freed_bytes += sz;
+            }
+        }
+    }
+    res
 }
 
 pub fn save_recording(
@@ -2723,10 +2882,18 @@ pub fn list_full_recordings(db: &Db, limit: u32, offset: u32) -> Result<Vec<Full
             })?
             .collect::<Result<Vec<_>, _>>()?;
 
+        let rec_dir = crate::config::recordings_dir().ok();
+        let audio_state = compute_audio_state(
+            rec_dir.as_deref(),
+            &rec.id,
+            rec.synced_at,
+            rec.remote_etag.as_deref(),
+        );
         details.push(FullRecordingDetail {
             recording: rec,
             transcription_tries: tries,
             post_process_tries: post_tries,
+            audio_state,
         });
     }
 
@@ -2814,10 +2981,18 @@ pub fn get_full_recording(db: &Db, recording_id: &str) -> Result<Option<FullReco
         })?
         .collect::<Result<Vec<_>, _>>()?;
 
+    let rec_dir = crate::config::recordings_dir().ok();
+    let audio_state = compute_audio_state(
+        rec_dir.as_deref(),
+        &rec.id,
+        rec.synced_at,
+        rec.remote_etag.as_deref(),
+    );
     Ok(Some(FullRecordingDetail {
         recording: rec,
         transcription_tries: tries,
         post_process_tries: post_tries,
+        audio_state,
     }))
 }
 

@@ -54,22 +54,35 @@ export default function HomeView({ displayName, avatarDataUrl, onNavigate }) {
     }
     load();
 
+    function refreshLive() {
+      invoke("list_recordings_v2", { limit: RECENT_LIMIT, offset: 0 })
+        .then((recs) => mounted && setRecordings(recs))
+        .catch(() => {});
+      invoke("get_home_stats")
+        .then((s) => mounted && setStats(s))
+        .catch(() => {});
+      invoke("count_recordings_v2")
+        .then((c) => mounted && setTotalCount(c))
+        .catch(() => {});
+    }
+
     const un = listen("swaralipi-status", (e) => {
-      if (e.payload?.state === "done") {
-        invoke("list_recordings_v2", { limit: RECENT_LIMIT, offset: 0 })
-          .then((recs) => mounted && setRecordings(recs))
-          .catch(() => {});
-        invoke("get_home_stats")
-          .then((s) => mounted && setStats(s))
-          .catch(() => {});
-        invoke("count_recordings_v2")
-          .then((c) => mounted && setTotalCount(c))
-          .catch(() => {});
-      }
+      if (e.payload?.state === "done") refreshLive();
     });
+    const onVis = () => {
+      if (document.visibilityState === "visible") refreshLive();
+    };
+    window.addEventListener("focus", refreshLive);
+    window.addEventListener("swaralipi-app-resume", refreshLive);
+    window.addEventListener("swaralipi-recordings-changed", refreshLive);
+    document.addEventListener("visibilitychange", onVis);
 
     return () => {
       mounted = false;
+      window.removeEventListener("focus", refreshLive);
+      window.removeEventListener("swaralipi-app-resume", refreshLive);
+      window.removeEventListener("swaralipi-recordings-changed", refreshLive);
+      document.removeEventListener("visibilitychange", onVis);
       un.then((f) => f());
     };
   }, []);

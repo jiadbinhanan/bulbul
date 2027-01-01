@@ -206,6 +206,18 @@ function App() {
     getVersion().then((v) => {
       if (v) setAppVersion(v);
     }).catch(() => {});
+
+    // Battery-friendly audio retention: runs ONLY on launch / resume (debounced 5 min), zero background timers.
+    let lastPruneMs = 0;
+    const maybePruneAudio = () => {
+      const now = Date.now();
+      if (now - lastPruneMs < 5 * 60 * 1000) return;
+      lastPruneMs = now;
+      invoke("auto_prune_local_audio").catch(() => {});
+    };
+    maybePruneAudio();
+    window.addEventListener("swaralipi-app-resume", maybePruneAudio);
+
     invoke("get_config").then((cfg) => {
       setConfig(cfg);
       // First-run Mac onboarding already owns this permission check. For a
@@ -297,6 +309,7 @@ function App() {
       unHideTray.then((f) => f());
       unCfgChanged.then((f) => f());
       window.removeEventListener("keydown", onKey);
+      window.removeEventListener("swaralipi-app-resume", maybePruneAudio);
     };
   }, []);
 

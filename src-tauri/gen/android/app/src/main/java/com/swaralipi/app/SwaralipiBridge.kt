@@ -173,6 +173,36 @@ object SwaralipiBridge {
     ): String
 
     @JvmStatic
+    external fun transformSelectedTextV2(
+        selectedText: String,
+        optionsJson: String
+    ): String
+
+    fun safeTransformSelectedTextV2(
+        selectedText: String,
+        action: String,
+        sourceLang: String? = null,
+        targetLang: String? = null,
+        provider: String? = null,
+        model: String? = null,
+        customPrompt: String? = null
+    ): String {
+        return try {
+            val obj = JSONObject()
+            obj.put("action", action)
+            sourceLang?.let { obj.put("source_lang", it) }
+            targetLang?.let { obj.put("target_lang", it) }
+            provider?.let { obj.put("provider", it) }
+            model?.let { obj.put("model", it) }
+            customPrompt?.let { obj.put("custom_prompt", it) }
+            transformSelectedTextV2(selectedText, obj.toString())
+        } catch (t: Throwable) {
+            Log.w(TAG, "transformSelectedTextV2 failed, falling back", t)
+            try { transformSelectedText(selectedText, action, customPrompt) } catch (_: Throwable) { selectedText }
+        }
+    }
+
+    @JvmStatic
     external fun rerunPhase2(
         recordingId: String,
         transcriptionTryId: Long,
@@ -193,6 +223,15 @@ object SwaralipiBridge {
 
     @JvmStatic
     external fun getContextModes(): String
+
+    @JvmStatic
+    external fun getDictationPhase(): Int
+
+    fun safeGetDictationPhase(): Int = try {
+        getDictationPhase()
+    } catch (_: Throwable) {
+        0
+    }
 
     @JvmStatic
     external fun getLocalModelStatus(packId: String): String

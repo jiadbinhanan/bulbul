@@ -3,14 +3,14 @@
 
 // Swaralipi's accessibility service.
 //
-//   1. Renders and manages the floating bubble overlay directly via
-//      TYPE_ACCESSIBILITY_OVERLAY (falling back to TYPE_APPLICATION_OVERLAY)
-//      when an editable field or soft keyboard is active, requiring ZERO
-//      idle background microphone foreground service.
+//   1. Renders and manages the floating bubble / expandable edge-anchored pill
+//      directly via TYPE_ACCESSIBILITY_OVERLAY (falling back to
+//      TYPE_APPLICATION_OVERLAY) when an editable field or soft keyboard is active.
 //   2. Starts SwaralipiForegroundService (microphone FGS, with Android 14+
 //      trampoline fallback if needed) ONLY when the user taps the bubble.
-//   3. Injects finalized transcripts into the focused field via
-//      AccessibilityNodeInfo.performAction(ACTION_SET_TEXT) (TextInjector).
+//   3. Supports instant Cancel (discards recording with zero DB/history save)
+//      and live Transcribing / Polishing / Error pill states.
+//   4. Injects finalized transcripts into the focused field via TextInjector.
 
 package com.swaralipi.app
 
@@ -47,7 +47,7 @@ class SwaralipiAccessibilityService : AccessibilityService() {
 
     private val handler = Handler(Looper.getMainLooper())
     private val hideRunnable = Runnable {
-        if (bubbleVisible && !dictationRunning) {
+        if (bubbleVisible && !dictationRunning && overlay?.isQuickMenuOpen() != true) {
             Log.d(TAG, "hide grace expired — hiding floating bubble")
             overlay?.hide()
             bubbleVisible = false
@@ -64,6 +64,7 @@ class SwaralipiAccessibilityService : AccessibilityService() {
         overlay = FloatingBubbleOverlay(
             service = this,
             onTapAction = ::handleBubbleTap,
+            onCancelAction = ::handleBubbleCancel,
             onSnoozedCallback = ::onSnoozed,
         )
         reevaluateBubble()
@@ -85,10 +86,19 @@ class SwaralipiAccessibilityService : AccessibilityService() {
 
     override fun onAccessibilityEvent(event: AccessibilityEvent?) {
         if (event == null) return
+        val pkg = event.packageName?.toString()
+        val isOwnOverlayEvent = pkg == packageName &&
+            (overlay?.isShowing() == true || overlay?.isQuickMenuOpen() == true || dictationRunning)
+        val isTransientSystemEvent = pkg == "com.android.systemui" || pkg == currentImePackage()
+
         when (event.eventType) {
             AccessibilityEvent.TYPE_VIEW_FOCUSED,
             AccessibilityEvent.TYPE_VIEW_CLICKED -> {
-                val pkg = event.packageName?.toString()
+                if (isOwnOverlayEvent || isTransientSystemEvent) {
+                    // Never let our own bubble/menu or system bars wipe editor focus state!
+                    reevaluateBubble()
+                    return
+                }
                 if (!pkg.isNullOrBlank()) {
                     currentForegroundPkg = pkg
                     trackForegroundApp(pkg)
@@ -100,38 +110,53 @@ class SwaralipiAccessibilityService : AccessibilityService() {
 
                 if (event.eventType == AccessibilityEvent.TYPE_VIEW_FOCUSED) {
                     passwordFocused = srcPw || currentFocusIsPassword()
-                    focusedEditable = srcEditable || (!passwordFocused && currentFocusIsEditable())
+                    focusedEditable = srcEditable || (!passwordFocused && isAnyWindowFocusEditable())
                 } else {
-                    // For TYPE_VIEW_CLICKED, upgrade immediately when clicking an editable field;
-                    // otherwise verify with live input focus so clicking a toolbar doesn't falsely
-                    // stick focusedEditable=true once the IME closes.
                     passwordFocused = srcPw || currentFocusIsPassword()
-                    focusedEditable = if (srcEditable) true else (!passwordFocused && currentFocusIsEditable())
+                    // Keep editable true immediately on editable click; otherwise cross-check all app windows
+                    // (not just rootInActiveWindow, which can briefly be a popup/tooltip!).
+                    focusedEditable = if (srcEditable) {
+                        true
+                    } else if (passwordFocused) {
+                        false
+                    } else {
+                        isAnyWindowFocusEditable() || isImeVisible()
+                    }
                 }
                 reevaluateBubble()
                 scheduleDelayedRecheck()
             }
             AccessibilityEvent.TYPE_WINDOW_STATE_CHANGED -> {
-                val pkg = event.packageName?.toString()
+                // Popups, tooltips, IME bars, and our own QuickMenu / expanded pill fire
+                // TYPE_WINDOW_STATE_CHANGED where rootInActiveWindow returns null.
+                // Never clear editor focus on those transient overlay/IME events.
+                if (isOwnOverlayEvent || isTransientSystemEvent) {
+                    reevaluateBubble()
+                    return
+                }
                 if (!pkg.isNullOrBlank()) {
                     currentForegroundPkg = pkg
                     trackForegroundApp(pkg)
                 }
                 passwordFocused = currentFocusIsPassword()
-                focusedEditable = !passwordFocused && currentFocusIsEditable()
+                focusedEditable = !passwordFocused && isAnyWindowFocusEditable()
                 reevaluateBubble()
                 scheduleDelayedRecheck()
             }
             AccessibilityEvent.TYPE_WINDOWS_CHANGED -> {
+                if (overlay?.isQuickMenuOpen() == true || dictationRunning) {
+                    handler.removeCallbacks(hideRunnable)
+                    return
+                }
                 if (!passwordFocused) {
-                    focusedEditable = currentFocusIsEditable() || focusedEditable
+                    focusedEditable = isAnyWindowFocusEditable()
                 }
                 reevaluateBubble()
             }
             AccessibilityEvent.TYPE_VIEW_TEXT_CHANGED -> {
                 val source = event.source
                 try {
-                    CorrectionWatcher.onTextChanged(event.packageName?.toString(), source)
+                    CorrectionWatcher.onTextChanged(pkg, source)
                 } catch (t: Throwable) {
                     Log.w(TAG, "forwarding text-changed event failed", t)
                 } finally {
@@ -143,8 +168,8 @@ class SwaralipiAccessibilityService : AccessibilityService() {
 
     private fun scheduleDelayedRecheck() {
         handler.removeCallbacks(delayedRecheckRunnable)
-        handler.postDelayed(delayedRecheckRunnable, 180L)
-        handler.postDelayed(delayedRecheckRunnable, 450L)
+        handler.postDelayed(delayedRecheckRunnable, 220L)
+        handler.postDelayed(delayedRecheckRunnable, 550L)
     }
 
     private fun applyTextWatch(active: Boolean) {
@@ -161,17 +186,31 @@ class SwaralipiAccessibilityService : AccessibilityService() {
         }
     }
 
-    private fun currentFocusIsPassword(): Boolean = try {
-        findFocus(AccessibilityNodeInfo.FOCUS_INPUT)?.let {
-            val pw = it.isPassword
-            it.recycle()
-            pw
-        } ?: false
-    } catch (_: Throwable) {
-        false
+    private fun currentFocusIsPassword(): Boolean {
+        try {
+            findFocus(AccessibilityNodeInfo.FOCUS_INPUT)?.let {
+                val pw = it.isPassword
+                it.recycle()
+                return pw
+            }
+        } catch (_: Throwable) {}
+        return try {
+            windows?.any { w ->
+                if (w.type != AccessibilityWindowInfo.TYPE_APPLICATION) {
+                    false
+                } else {
+                    val f = w.root?.findFocus(AccessibilityNodeInfo.FOCUS_INPUT)
+                    val pw = f?.isPassword == true
+                    try { f?.recycle() } catch (_: Throwable) {}
+                    pw
+                }
+            } == true
+        } catch (_: Throwable) {
+            false
+        }
     }
 
-    private fun currentFocusIsEditable(): Boolean {
+    private fun isAnyWindowFocusEditable(): Boolean {
         try {
             findFocus(AccessibilityNodeInfo.FOCUS_INPUT)?.let {
                 val ok = it.isEditable && !it.isPassword
@@ -179,12 +218,24 @@ class SwaralipiAccessibilityService : AccessibilityService() {
                 if (ok) return true
             }
         } catch (_: Throwable) {}
-        return try {
+        try {
             rootInActiveWindow?.findFocus(AccessibilityNodeInfo.FOCUS_INPUT)?.let {
                 val ok = it.isEditable && !it.isPassword
                 it.recycle()
-                ok
-            } ?: false
+                if (ok) return true
+            }
+        } catch (_: Throwable) {}
+        return try {
+            windows?.any { w ->
+                if (w.type != AccessibilityWindowInfo.TYPE_APPLICATION) {
+                    false
+                } else {
+                    val f = w.root?.findFocus(AccessibilityNodeInfo.FOCUS_INPUT)
+                    val ok = f != null && f.isEditable && !f.isPassword
+                    try { f?.recycle() } catch (_: Throwable) {}
+                    ok
+                }
+            } == true
         } catch (_: Throwable) {
             false
         }
@@ -219,7 +270,7 @@ class SwaralipiAccessibilityService : AccessibilityService() {
                 }
             }
         } else {
-            if (bubbleVisible && !dictationRunning) {
+            if (bubbleVisible && !dictationRunning && overlay?.isQuickMenuOpen() != true) {
                 handler.removeCallbacks(hideRunnable)
                 handler.postDelayed(hideRunnable, HIDE_GRACE_MS)
             }
@@ -227,14 +278,14 @@ class SwaralipiAccessibilityService : AccessibilityService() {
     }
 
     private fun shouldShowBubble(): Boolean {
-        if (dictationRunning) return true
+        if (dictationRunning || overlay?.isQuickMenuOpen() == true) return true
         if (passwordFocused) return false
         if (SwaralipiConfig.isSnoozed(this)) return false
         if (!SwaralipiConfig.isFloatingBubbleActive(this)) return false
         if (currentForegroundPkg == packageName && !SwaralipiConfig.onboardingCompleted(this)) {
             return false
         }
-        return isImeVisible() || focusedEditable || currentFocusIsEditable()
+        return isImeVisible() || focusedEditable || isAnyWindowFocusEditable()
     }
 
     private fun handleBubbleTap() {
@@ -262,10 +313,14 @@ class SwaralipiAccessibilityService : AccessibilityService() {
             return
         }
 
-        val sttProv = SwaralipiConfig.sttProvider(this)
+        val sttProv = resolveEffectiveSttProvider()
         if ((sttProv == "tinyasr" || sttProv == "tinyasr_hybrid") &&
             !SwaralipiBridge.isLocalModelInstalled("bn")
         ) {
+            overlay?.setPhase(OverlayPhase.ERROR, "TinyASR bn missing")
+            handler.postDelayed({
+                if (!dictationRunning) overlay?.setPhase(OverlayPhase.IDLE)
+            }, 2600L)
             Toast.makeText(
                 this,
                 "TinyASR বাংলা মডেল ডাউনলোড করা নেই — Settings → Local Models থেকে ডাউনলোড করুন।",
@@ -275,9 +330,24 @@ class SwaralipiAccessibilityService : AccessibilityService() {
         }
 
         dictationRunning = true
-        overlay?.setDone(false)
-        overlay?.setProcessing(false)
+        overlay?.setPhase(OverlayPhase.RECORDING)
         SwaralipiForegroundService.startRecording(this, targetPackage)
+    }
+
+    private fun handleBubbleCancel() {
+        if (!dictationRunning && !SwaralipiForegroundService.isRecordingActive()) return
+        SwaralipiForegroundService.cancelRecording(this)
+        overlay?.setAmplitude(0f)
+        overlay?.setPhase(OverlayPhase.IDLE)
+        dictationRunning = false
+        reevaluateBubble()
+    }
+
+    private fun resolveEffectiveSttProvider(): String {
+        val modes = try { SwaralipiBridge.fetchContextModes() } catch (_: Throwable) { emptyList() }
+        val modeId = SwaralipiConfig.activeContextModeId(this)
+        val modeProv = modes.find { it.id == modeId }?.sttProvider?.trim().orEmpty()
+        return if (modeProv.isNotEmpty() && modeProv != "auto") modeProv else SwaralipiConfig.sttProvider(this)
     }
 
     private fun onSnoozed() {
@@ -319,19 +389,19 @@ class SwaralipiAccessibilityService : AccessibilityService() {
             svc.handler.post { svc.reevaluateBubble() }
         }
 
-        fun updateBubbleVisual(recording: Boolean, processing: Boolean, done: Boolean) {
+        fun updateOverlayPhase(phase: OverlayPhase, message: String? = null, elapsedSecs: Long = 0L) {
             val svc = instance ?: return
             svc.handler.post {
-                svc.overlay?.apply {
-                    setRecording(recording)
-                    setProcessing(processing)
-                    setDone(done)
-                }
+                svc.overlay?.setPhase(phase, message, elapsedSecs)
             }
         }
 
         fun updateBubbleAmplitude(amplitude: Float) {
             instance?.overlay?.setAmplitude(amplitude)
+        }
+
+        fun updateBubbleElapsed(secs: Long) {
+            instance?.overlay?.setElapsedSecs(secs)
         }
 
         fun onDictationFinished() {
@@ -342,6 +412,6 @@ class SwaralipiAccessibilityService : AccessibilityService() {
             }
         }
 
-        private const val HIDE_GRACE_MS = 140L
+        private const val HIDE_GRACE_MS = 450L
     }
 }
