@@ -1,29 +1,23 @@
 // SPDX-License-Identifier: GPL-3.0-only
 // Copyright (c) 2026 Romanch Roshan Singh
 
-// Swaralipi's accessibility service. Two jobs:
+// Swaralipi's accessibility service.
 //
-//   1. Decide when the floating bubble should be on screen — the rule
-//      is: the soft keyboard (IME) is up AND the focused field is an
-//      editable input in another app. Anything else and we hide.
-//   2. Inject finalized transcripts into the focused field via
-//      AccessibilityNodeInfo.performAction(ACTION_SET_TEXT). The
-//      TextInjector holds a reference to this service so the
-//      foreground service can ask it to inject without needing its
-//      own accessibility context.
-//
-// text-changed events are NOT in the static config (see
-// accessibility_service_config.xml) — always-on, they'd fire on every
-// keystroke in every app and burn battery for no benefit; focus +
-// window-state + windows-changed are enough to know the bubble-visible
-// state at any moment. CorrectionWatcher turns them on dynamically
-// (applyTextWatch/setTextWatchActive) for just its own ~12s
-// post-injection window, so the cost is paid only right after a
-// dictation, never continuously.
+//   1. Renders and manages the floating bubble overlay directly via
+//      TYPE_ACCESSIBILITY_OVERLAY (falling back to TYPE_APPLICATION_OVERLAY)
+//      when an editable field or soft keyboard is active, requiring ZERO
+//      idle background microphone foreground service.
+//   2. Starts SwaralipiForegroundService (microphone FGS, with Android 14+
+//      trampoline fallback if needed) ONLY when the user taps the bubble.
+//   3. Injects finalized transcripts into the focused field via
+//      AccessibilityNodeInfo.performAction(ACTION_SET_TEXT) (TextInjector).
 
 package com.swaralipi.app
 
+import android.Manifest
 import android.accessibilityservice.AccessibilityService
+import android.content.Intent
+import android.content.pm.PackageManager
 import android.os.Handler
 import android.os.Looper
 import android.provider.Settings
@@ -31,59 +25,61 @@ import android.util.Log
 import android.view.accessibility.AccessibilityEvent
 import android.view.accessibility.AccessibilityNodeInfo
 import android.view.accessibility.AccessibilityWindowInfo
+import android.widget.Toast
+import androidx.core.content.ContextCompat
 
 class SwaralipiAccessibilityService : AccessibilityService() {
 
-    /// Tracks whether we last asked the foreground service to be up.
-    /// Lets us skip redundant start/stop calls (which would otherwise
-    /// flicker the notification icon every time the IME state ticks).
-    private var bubbleRequested = false
+    private var overlay: FloatingBubbleOverlay? = null
+    private var bubbleVisible = false
 
-    /// True while the focused field is a password/PIN input. The bubble
-    /// stays down on these: dictating a secret aloud is never the right
-    /// input path, and banking apps treat an overlay near a credential
-    /// field as an attack. Set from TYPE_VIEW_FOCUSED (the event source
-    /// is the only reliable carrier of isPassword — see findFocus notes
-    /// below), refreshed on window changes. Volatile: written on the
-    /// a11y thread, read wherever the injector checks it.
     @Volatile
     private var passwordFocused = false
 
-    /// Posts hide requests with a small delay so a transient IME
-    /// flicker (keyboard animation, soft-input refresh during text
-    /// selection) doesn't take the bubble down only to put it right
-    /// back up. Show requests cancel any pending hide.
+    @Volatile
+    private var focusedEditable = false
+
+    @Volatile
+    private var currentForegroundPkg: String? = null
+
+    @Volatile
+    private var dictationRunning = false
+
     private val handler = Handler(Looper.getMainLooper())
     private val hideRunnable = Runnable {
-        if (bubbleRequested) {
-            Log.d(TAG, "hide grace expired — stopping foreground service")
-            SwaralipiForegroundService.stop(this)
-            bubbleRequested = false
+        if (bubbleVisible && !dictationRunning) {
+            Log.d(TAG, "hide grace expired — hiding floating bubble")
+            overlay?.hide()
+            bubbleVisible = false
         }
     }
+    private val delayedRecheckRunnable = Runnable { reevaluateBubble() }
 
     override fun onServiceConnected() {
         super.onServiceConnected()
         Log.i(TAG, "Swaralipi accessibility service connected")
         instance = this
+        SwaralipiBridge.ensureInitialized(this)
         TextInjector.bind(this)
-        // Initial evaluation — if the user enables Swaralipi while
-        // they're already in a text field with the keyboard up, we
-        // need to bring the bubble up without waiting for a new event.
+        overlay = FloatingBubbleOverlay(
+            service = this,
+            onTapAction = ::handleBubbleTap,
+            onSnoozedCallback = ::onSnoozed,
+        )
         reevaluateBubble()
+        scheduleDelayedRecheck()
     }
 
-    override fun onUnbind(intent: android.content.Intent?): Boolean {
+    override fun onUnbind(intent: Intent?): Boolean {
         instance = null
         TextInjector.unbind()
-        // Whatever state we were in, hide the bubble immediately
-        // (no grace period — accessibility is off, we have no
-        // further ability to react if we wait).
         handler.removeCallbacks(hideRunnable)
-        if (bubbleRequested) {
-            SwaralipiForegroundService.stop(this)
-            bubbleRequested = false
-        }
+        handler.removeCallbacks(delayedRecheckRunnable)
+        overlay?.hide()
+        overlay = null
+        bubbleVisible = false
+        dictationRunning = false
+        SwaralipiForegroundService.stop(this)
         return super.onUnbind(intent)
     }
 
@@ -91,41 +87,47 @@ class SwaralipiAccessibilityService : AccessibilityService() {
         if (event == null) return
         when (event.eventType) {
             AccessibilityEvent.TYPE_VIEW_FOCUSED,
-            AccessibilityEvent.TYPE_WINDOW_STATE_CHANGED,
-            AccessibilityEvent.TYPE_WINDOWS_CHANGED -> {
+            AccessibilityEvent.TYPE_VIEW_CLICKED -> {
+                val pkg = event.packageName?.toString()
+                if (!pkg.isNullOrBlank()) {
+                    currentForegroundPkg = pkg
+                    trackForegroundApp(pkg)
+                }
+                val src = event.source
+                val srcPw = try { src?.isPassword == true } catch (_: Throwable) { false }
+                val srcEditable = try { src?.isEditable == true && !srcPw } catch (_: Throwable) { false }
+                try { src?.recycle() } catch (_: Throwable) {}
+
                 if (event.eventType == AccessibilityEvent.TYPE_VIEW_FOCUSED) {
-                    // The event source is the node that just took focus —
-                    // the most reliable password signal we get (findFocus
-                    // is null on many OEMs mid-typing, so we can't poll it
-                    // on demand). Track it here and gate the bubble on it.
-                    passwordFocused = try {
-                        event.source?.isPassword == true
-                    } catch (t: Throwable) {
-                        false
-                    }
+                    passwordFocused = srcPw || currentFocusIsPassword()
+                    focusedEditable = srcEditable || (!passwordFocused && currentFocusIsEditable())
+                } else {
+                    // For TYPE_VIEW_CLICKED, upgrade immediately when clicking an editable field;
+                    // otherwise verify with live input focus so clicking a toolbar doesn't falsely
+                    // stick focusedEditable=true once the IME closes.
+                    passwordFocused = srcPw || currentFocusIsPassword()
+                    focusedEditable = if (srcEditable) true else (!passwordFocused && currentFocusIsEditable())
                 }
-                if (event.eventType == AccessibilityEvent.TYPE_WINDOW_STATE_CHANGED) {
-                    // New window/screen: the focus event that set the flag
-                    // belongs to the old screen. Re-derive from the current
-                    // focus if the platform gives it to us; if it won't
-                    // (null), fail open — a wrongly-hidden bubble in normal
-                    // apps is worse than a briefly-visible one here, and
-                    // the next TYPE_VIEW_FOCUSED corrects it anyway.
-                    passwordFocused = currentFocusIsPassword()
+                reevaluateBubble()
+                scheduleDelayedRecheck()
+            }
+            AccessibilityEvent.TYPE_WINDOW_STATE_CHANGED -> {
+                val pkg = event.packageName?.toString()
+                if (!pkg.isNullOrBlank()) {
+                    currentForegroundPkg = pkg
+                    trackForegroundApp(pkg)
                 }
-                if (event.eventType == AccessibilityEvent.TYPE_WINDOW_STATE_CHANGED ||
-                    event.eventType == AccessibilityEvent.TYPE_VIEW_FOCUSED
-                ) {
-                    trackForegroundApp(event.packageName?.toString())
+                passwordFocused = currentFocusIsPassword()
+                focusedEditable = !passwordFocused && currentFocusIsEditable()
+                reevaluateBubble()
+                scheduleDelayedRecheck()
+            }
+            AccessibilityEvent.TYPE_WINDOWS_CHANGED -> {
+                if (!passwordFocused) {
+                    focusedEditable = currentFocusIsEditable() || focusedEditable
                 }
                 reevaluateBubble()
             }
-            // Only delivered while CorrectionWatcher has turned it on (see
-            // applyTextWatch below) — NOT part of the static config, so this
-            // costs nothing the rest of the time. Forwarded so a correction
-            // that's typed and immediately submitted still gets caught: the
-            // edit fires its own event before the submit's clear does,
-            // where an 800ms poll could land on either side and miss it.
             AccessibilityEvent.TYPE_VIEW_TEXT_CHANGED -> {
                 val source = event.source
                 try {
@@ -133,19 +135,18 @@ class SwaralipiAccessibilityService : AccessibilityService() {
                 } catch (t: Throwable) {
                     Log.w(TAG, "forwarding text-changed event failed", t)
                 } finally {
-                    source?.recycle()
+                    try { source?.recycle() } catch (_: Throwable) {}
                 }
             }
         }
     }
 
-    /// Adds/removes TYPE_VIEW_TEXT_CHANGED from the live event mask.
-    /// Deliberately NOT in accessibility_service_config.xml (see the header
-    /// comment above) — an always-on subscription fires on every keystroke
-    /// in every app. CorrectionWatcher calls this to bracket just its own
-    /// ~12s post-injection window, so the cost is paid only right after a
-    /// dictation, not continuously. setServiceInfo is safe to call outside
-    /// the static config; it's the documented way to change the live mask.
+    private fun scheduleDelayedRecheck() {
+        handler.removeCallbacks(delayedRecheckRunnable)
+        handler.postDelayed(delayedRecheckRunnable, 180L)
+        handler.postDelayed(delayedRecheckRunnable, 450L)
+    }
+
     private fun applyTextWatch(active: Boolean) {
         try {
             val info = serviceInfo ?: return
@@ -166,15 +167,29 @@ class SwaralipiAccessibilityService : AccessibilityService() {
             it.recycle()
             pw
         } ?: false
-    } catch (t: Throwable) {
+    } catch (_: Throwable) {
         false
     }
 
-    /// Remembers the last real foreground app package so the foreground
-    /// service can, at record time, tag the dictation with which app it
-    /// went into (dashboard badge + per-app Style). We filter out our own
-    /// package, the soft keyboard, and the system UI so the "target app"
-    /// stays the thing the user is actually typing into.
+    private fun currentFocusIsEditable(): Boolean {
+        try {
+            findFocus(AccessibilityNodeInfo.FOCUS_INPUT)?.let {
+                val ok = it.isEditable && !it.isPassword
+                it.recycle()
+                if (ok) return true
+            }
+        } catch (_: Throwable) {}
+        return try {
+            rootInActiveWindow?.findFocus(AccessibilityNodeInfo.FOCUS_INPUT)?.let {
+                val ok = it.isEditable && !it.isPassword
+                it.recycle()
+                ok
+            } ?: false
+        } catch (_: Throwable) {
+            false
+        }
+    }
+
     private fun trackForegroundApp(pkg: String?) {
         if (pkg.isNullOrBlank()) return
         if (pkg == packageName || pkg == "com.android.systemui" || pkg == currentImePackage()) return
@@ -184,7 +199,7 @@ class SwaralipiAccessibilityService : AccessibilityService() {
     private fun currentImePackage(): String? = try {
         Settings.Secure.getString(contentResolver, Settings.Secure.DEFAULT_INPUT_METHOD)
             ?.substringBefore('/')
-    } catch (t: Throwable) {
+    } catch (_: Throwable) {
         null
     }
 
@@ -192,124 +207,141 @@ class SwaralipiAccessibilityService : AccessibilityService() {
         Log.d(TAG, "onInterrupt")
     }
 
-    /// Single source of truth for whether the bubble should be on
-    /// screen. Called on every event we care about. Shows are
-    /// instant; hides go through a HIDE_GRACE_MS debounce so an IME
-    /// flicker during a keyboard animation doesn't tear down the
-    /// foreground service only to rebuild it 100 ms later — that
-    /// rebuild cycle is what was making the bubble flash for under
-    /// two seconds and never become visually obvious.
     private fun reevaluateBubble() {
         val shouldShow = shouldShowBubble()
-
         if (shouldShow) {
-            // Any pending hide was a flap — cancel it.
             handler.removeCallbacks(hideRunnable)
-            if (!bubbleRequested) {
-                Log.d(TAG, "showing bubble — IME up + editable focus in another app")
-                SwaralipiForegroundService.start(this)
-                bubbleRequested = true
+            if (!bubbleVisible) {
+                val ok = overlay?.show() == true
+                bubbleVisible = ok
+                if (!ok) {
+                    Log.w(TAG, "reevaluateBubble: overlay show returned false")
+                }
             }
         } else {
-            if (bubbleRequested) {
-                // Don't queue multiple — last hide request wins on
-                // the same delay, so removeCallbacks first.
+            if (bubbleVisible && !dictationRunning) {
                 handler.removeCallbacks(hideRunnable)
                 handler.postDelayed(hideRunnable, HIDE_GRACE_MS)
             }
         }
     }
 
-    /// Bubble should be visible whenever the IME (soft keyboard) is on
-    /// screen — in any app, including Swaralipi's own scratchpad.
-    ///
-    /// We used to also require findFocus(FOCUS_INPUT) to return an
-    /// editable node, but on many devices/IMEs findFocus returns null
-    /// even while the user is actively typing — which meant the bubble
-    /// never appeared at all. The IME being up is already the signal
-    /// that the user is in a text context.
-    ///
-    /// We also used to hide over Swaralipi's own package, but that blocked
-    /// dictation into the in-app scratchpad — the one place users most
-    /// expect the same bubble. So the bubble now shows over our own app
-    /// too; the injector appends into whatever field is focused.
-    ///
-    /// Password/PIN fields are the exception: the bubble goes (and stays)
-    /// down while one is focused, so we never draw over a credential
-    /// prompt and never invite dictating a secret out loud.
-    ///
-    /// Onboarding is a second exception: the React wizard's own text
-    /// fields (starting with "What should I call you?") can bring up the
-    /// IME before a Groq key has ever been saved. Without this check the
-    /// bubble appeared right there — non-functional (nothing to
-    /// transcribe with) and, worse, its own overlay window could sit on
-    /// top of the very field the user was trying to type into. Stays down
-    /// until the wizard's own "Done" screen calls complete_onboarding.
     private fun shouldShowBubble(): Boolean {
-        return isImeVisible() && !passwordFocused && !SwaralipiConfig.isSnoozed(this) &&
-            SwaralipiConfig.onboardingCompleted(this) &&
-            SwaralipiConfig.floatingBubbleEnabled(this)
+        if (dictationRunning) return true
+        if (passwordFocused) return false
+        if (SwaralipiConfig.isSnoozed(this)) return false
+        if (!SwaralipiConfig.isFloatingBubbleActive(this)) return false
+        if (currentForegroundPkg == packageName && !SwaralipiConfig.onboardingCompleted(this)) {
+            return false
+        }
+        return isImeVisible() || focusedEditable || currentFocusIsEditable()
     }
 
-    /// Called by the foreground service when the user snoozes: forget that
-    /// we were showing the bubble so that, once the snooze expires, the next
-    /// IME event cleanly re-shows it (rather than us thinking it's still up).
+    private fun handleBubbleTap() {
+        if (SwaralipiForegroundService.isRecordingActive()) {
+            SwaralipiForegroundService.stopRecording(this)
+            return
+        }
+        if (SwaralipiForegroundService.isProcessingActive()) {
+            return
+        }
+
+        if (ContextCompat.checkSelfPermission(this, Manifest.permission.RECORD_AUDIO) !=
+            PackageManager.PERMISSION_GRANTED
+        ) {
+            Toast.makeText(
+                this,
+                "Microphone permission needed — opening Swaralipi",
+                Toast.LENGTH_SHORT,
+            ).show()
+            try {
+                startActivity(Intent(this, MainActivity::class.java).apply {
+                    flags = Intent.FLAG_ACTIVITY_NEW_TASK
+                })
+            } catch (_: Throwable) {}
+            return
+        }
+
+        val sttProv = SwaralipiConfig.sttProvider(this)
+        if ((sttProv == "tinyasr" || sttProv == "tinyasr_hybrid") &&
+            !SwaralipiBridge.isLocalModelInstalled("bn")
+        ) {
+            Toast.makeText(
+                this,
+                "TinyASR বাংলা মডেল ডাউনলোড করা নেই — Settings → Local Models থেকে ডাউনলোড করুন।",
+                Toast.LENGTH_LONG,
+            ).show()
+            return
+        }
+
+        dictationRunning = true
+        overlay?.setDone(false)
+        overlay?.setProcessing(false)
+        SwaralipiForegroundService.startRecording(this, targetPackage)
+    }
+
     private fun onSnoozed() {
         handler.removeCallbacks(hideRunnable)
-        bubbleRequested = false
+        bubbleVisible = false
+        dictationRunning = false
     }
 
-    private fun isImeVisible(): Boolean {
-        return try {
-            windows?.any { it.type == AccessibilityWindowInfo.TYPE_INPUT_METHOD } == true
-        } catch (t: Throwable) {
-            // getWindows() can throw on some OEMs when the service is
-            // mid-rebind. Treat as "no IME" and let the next event
-            // re-evaluate — better than crashing.
-            Log.w(TAG, "windows lookup failed", t)
-            false
-        }
+    private fun isImeVisible(): Boolean = try {
+        windows?.any { it.type == AccessibilityWindowInfo.TYPE_INPUT_METHOD } == true
+    } catch (t: Throwable) {
+        Log.w(TAG, "windows lookup failed", t)
+        false
     }
 
     companion object {
         private const val TAG = "SwaralipiA11y"
 
-        /// The last real foreground-app package (not Swaralipi, the IME, or
-        /// system UI). Read by the foreground service at record time to tag
-        /// the dictation with its target app. Volatile: written on the
-        /// a11y thread, read on the recorder thread.
         @Volatile
         var targetPackage: String? = null
 
-        /// Live instance, so the foreground service can notify us of a snooze.
         @Volatile
         private var instance: SwaralipiAccessibilityService? = null
 
-        /// CorrectionWatcher → a11y service hook: bracket the live
-        /// TYPE_VIEW_TEXT_CHANGED subscription around a single watch's
-        /// lifetime. See applyTextWatch.
         fun setTextWatchActive(active: Boolean) {
             instance?.applyTextWatch(active)
         }
 
-        /// Foreground service → a11y service hook: reset our bubble state when
-        /// the user snoozes, so it re-shows cleanly once the snooze expires.
         fun notifySnoozed() {
-            instance?.onSnoozed()
+            val svc = instance ?: return
+            svc.handler.post {
+                svc.overlay?.hide()
+                svc.onSnoozed()
+            }
         }
 
-        /// React Settings / Quick Menu → a11y service hook: re-evaluate immediately
-        /// when the user flips floating_bubble_enabled ON or OFF.
         fun refreshBubbleState() {
             val svc = instance ?: return
             svc.handler.post { svc.reevaluateBubble() }
         }
 
-        // Just long enough to absorb a one-frame IME teardown/rebuild
-        // flicker during a keyboard animation, but short enough that
-        // closing the keyboard hides the bubble near-instantly. 500 ms
-        // read as "the bubble lingers" — 120 ms feels immediate while
-        // still swallowing the transient flap.
-        private const val HIDE_GRACE_MS = 120L
+        fun updateBubbleVisual(recording: Boolean, processing: Boolean, done: Boolean) {
+            val svc = instance ?: return
+            svc.handler.post {
+                svc.overlay?.apply {
+                    setRecording(recording)
+                    setProcessing(processing)
+                    setDone(done)
+                }
+            }
+        }
+
+        fun updateBubbleAmplitude(amplitude: Float) {
+            instance?.overlay?.setAmplitude(amplitude)
+        }
+
+        fun onDictationFinished() {
+            val svc = instance ?: return
+            svc.handler.post {
+                svc.dictationRunning = false
+                svc.reevaluateBubble()
+            }
+        }
+
+        private const val HIDE_GRACE_MS = 140L
     }
 }

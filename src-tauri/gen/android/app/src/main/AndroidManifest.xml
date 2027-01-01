@@ -89,6 +89,17 @@
             </intent-filter>
         </activity>
 
+        <!-- Invisible 1x1 foreground trampoline used only on Android 14+ when a
+             microphone foreground service cannot start directly from background. -->
+        <activity
+            android:name=".MicRecorderStarterActivity"
+            android:exported="false"
+            android:theme="@style/Theme.swaralipi.Transparent"
+            android:excludeFromRecents="true"
+            android:noHistory="true"
+            android:launchMode="singleInstance"
+            android:taskAffinity="" />
+
         <!-- Swaralipi accessibility service. Off until the user enables it
              in Settings → Accessibility → Swaralipi (the onboarding step
              surfaces that screen via Intent). The system holds the

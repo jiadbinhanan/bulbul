@@ -679,3 +679,71 @@
   - `PROGRESS.md`
 - **Deviations from the prompt:** Bundled Milestone 1 and Milestone 2 into a single consolidated commit per the user's explicit no-micro-commits preference.
 - **Ready for next phase?** Yes — pushing `main` triggers GitHub Actions `android-dev.yml` and `windows-dev.yml`.
+
+## Phase 7(o) — Manual Git Approval Rule, Android Accessibility Overlay Rewrite, Fixed-Height 8mm Keyboard + Number Row + 1-Tap Gboard Switch, Clean Home Greeting & Dynamic Version Display
+- **Phase / Status:** Phase 7(o) — PASS (Frontend, Rust library tests, Windows binary build, and static Kotlin/XML checks passed; Android Gradle APK build awaiting user approval to commit/push for CI)
+- **Commands run:**
+  - `npm run build`
+  - `cargo test --manifest-path "src-tauri\Cargo.toml" --offline --lib`
+  - `cargo build --manifest-path "src-tauri\Cargo.toml" --offline --features custom-protocol`
+  - Node.js delimiter/brace balance check across 6 `.kt` files + PowerShell XML parse check (`AndroidManifest.xml`, `accessibility_service_config.xml`) + `src/` `1.2.2` sweep
+- **Key output:**
+  - **Repository Rules (`AGENTS.md`):** Updated Rules 1 and 5 to strictly forbid automatic `git commit` or `git push` upon phase completion — agents must report completion in Bengali and ask for explicit user approval first.
+  - **Home Greeting & Dynamic Version (`src/views/HomeView.jsx`, `src/App.jsx`):** Removed the extra multi-line subtitle `<p>` beneath `Welcome back, <username>` across desktop and mobile. Replaced hardcoded `v1.2.2 · GPL-3.0` in both the mobile hamburger drawer and desktop sidebar footer with live `getVersion()` (fallback `2.0.0`) rendering `v2.0.0 · GPL-3.0`.
+  - **Android Floating Bubble Overlay (`FloatingBubbleOverlay.kt`, `MicRecorderStarterActivity.kt`, `SwaralipiAccessibilityService.kt`, `SwaralipiForegroundService.kt`, `SwaralipiConfig.kt`, `accessibility_service_config.xml`, `AndroidManifest.xml`, `src-tauri/src/config.rs`, `src/views/SettingsView.jsx`):**
+    - Decoupled visual overlay rendering (`BubbleView`, `SnoozeTargetView`, and Quick Settings menu) directly into `SwaralipiAccessibilityService` via `FloatingBubbleOverlay` using `TYPE_ACCESSIBILITY_OVERLAY` first (with `TYPE_APPLICATION_OVERLAY` fallback), eliminating background `FOREGROUND_SERVICE_TYPE_MICROPHONE` launch failures on Android 14–16 (`targetSdk = 36`).
+    - Converted `SwaralipiForegroundService` to `START_NOT_STICKY` audio-capture-only sessions triggered only when tapping the bubble, backed by an automatic 1x1 transparent `MicRecorderStarterActivity` trampoline whenever OS while-in-use restrictions block background microphone start.
+    - Fixed bubble trigger blindness by adding `typeViewClicked` events, checking `isImeVisible() || focusedEditable || currentFocusIsEditable()` with `180 ms` and `450 ms` delayed re-checks, dropping the third-party `onboardingCompleted` blocker, and auto-activating the bubble once Accessibility is enabled unless explicitly turned off (`floating_bubble_user_off` in `config.rs` + `SettingsView.jsx`).
+  - **Swaralipi Keyboard Fixes (`SwaralipiInputMethodService.kt`):**
+    - Enforced a single fixed height (`304.dp`) across Voice Deck, Typing Deck (QWERTY / Bengali / NumSymbols), and History Drawer, anchored cleanly above a physical `8 mm` bottom spacer computed via `TypedValue.COMPLEX_UNIT_MM`.
+    - Added a dedicated top number row (`1 2 3 4 5 6 7 8 9 0`) in both QWERTY and Bengali typing layouts, keeping all 7 Bengali rows cleanly within `304.dp`.
+    - Added a dedicated 1-tap Gboard switch button (`handleSwitchKeyboard()` targeting `com.google.android.inputmethod.latin` with `switchToPreviousInputMethod` / `switchToNextInputMethod` fallback; long-press opens the system IME picker) across Voice Deck, Typing Deck (`⇄ G`), and History Drawer.
+  - **Verification:** `npm run build` exited 0 (`1.81s`); `cargo test --offline --lib` passed all `42/42` tests (`2.74s`); `cargo build --offline --features custom-protocol` succeeded (`WIN_BUILD_EXIT=0`, `41.31s`); all 6 Kotlin files balanced (`curly: 0 paren: 0`); XML checks passed; `git commit` / `git push` intentionally NOT run pending explicit user approval.
+- **Files created or changed:**
+  - `AGENTS.md`
+  - `src/views/HomeView.jsx`
+  - `src/App.jsx`
+  - `src/views/SettingsView.jsx`
+  - `src-tauri/src/config.rs`
+  - `src-tauri/gen/android/app/src/main/AndroidManifest.xml`
+  - `src-tauri/gen/android/app/src/main/res/xml/accessibility_service_config.xml`
+  - `src-tauri/gen/android/app/src/main/java/com/swaralipi/app/SwaralipiConfig.kt`
+  - `src-tauri/gen/android/app/src/main/java/com/swaralipi/app/FloatingBubbleOverlay.kt` (new)
+  - `src-tauri/gen/android/app/src/main/java/com/swaralipi/app/MicRecorderStarterActivity.kt` (new)
+  - `src-tauri/gen/android/app/src/main/java/com/swaralipi/app/SwaralipiAccessibilityService.kt`
+  - `src-tauri/gen/android/app/src/main/java/com/swaralipi/app/SwaralipiForegroundService.kt`
+  - `src-tauri/gen/android/app/src/main/java/com/swaralipi/app/SwaralipiInputMethodService.kt`
+  - `PROGRESS.md`
+- **Deviations from the prompt:** None; left git uncommitted per user rule and updated prompt instructions.
+- **Ready for next phase?** Yes — ready to commit and push to trigger Android/Windows CI once the user explicitly approves.
+
+## Phase 7(p) — Context-Mode Linked Keyboard Ribbon with Session-Temporary Overrides, Gemini/Hybrid Precedence Fix, Swipeable Versioned History Cards & Glowing Multi-Ray Voice Wave Animation
+- **Phase / Status:** Phase 7(p) — PASS (Static Kotlin/Rust audits, `npm run build`, and `42/42` Rust unit tests passed; Android Gradle APK build awaiting user approval to commit/push for CI)
+- **Commands run:**
+  - Node.js delimiter/brace balance audit (`SwaralipiBridge.kt`, `SwaralipiInputMethodService.kt`, `src-tauri/src/mobile.rs`) + `Select-String` confirming zero permanent `SwaralipiConfig.set*` mutations in IME
+  - `npm run build`
+  - `cargo test --manifest-path "src-tauri\Cargo.toml" --offline --lib`
+  - `git status --short`
+- **Key output:**
+  - **Root cause fixed — why Direct Smart Dictation (Gemini + P2 OFF) ran TinyASR + Qwen (`SwaralipiInputMethodService.kt`, `src-tauri/src/mobile.rs`):**
+    - `stopRecordingAndProcess()` previously sent global `activeSttProvider.value` (e.g., `"tinyasr_hybrid"` from `config.json`) instead of the active Context Mode's `stt_provider`, and omitted `stt_model` and `hybrid_cleanup_enabled`. In `mobile.rs`, that forced `use_local = true` and `use_hybrid = true`, triggering TinyASR plus Groq's default `qwen/qwen3.8-27b` hybrid cleanup even when the Context Mode explicitly configured Gemini with Phase 2 OFF.
+    - `mobile.rs` now respects explicit `hybrid_cleanup_enabled` / explicit `opts.stt_provider` without leaking `context_mode.hybrid_cleanup_enabled` into pure-offline overrides, and passes migrated `requested_stt_model` into `gemini::transcribe_with_fallback(...)` instead of `None`.
+  - **Mode-linked Keyboard Ribbon & Session-Only Overrides (`SwaralipiInputMethodService.kt`):**
+    - Added `EffectivePipelineConfig` + `resolveEffectivePipeline()` as the single source of truth shared across ribbon labels, caption text, live streaming check, and `ProcessAudioOptions`.
+    - Keyboard ribbon chips (`Context Mode`, `Engine / Model`, conditional `P1: SMART / VERBATIM`, `Phase 2`, `Language`, `Vocab`) now auto-populate directly from the active Context Mode and display exact state (`P2: OFF`, `Gemini 3.5 Tr`, `3.5 Flash-Lite`, `TinyASR bn`, `Hybrid (bn+LLM)`, etc.).
+    - **`P1: SMART / VERBATIM`** chip is now shown **strictly** when the effective Phase 1 engine is `gemini-3.5-transcribe` (hidden for TinyASR, Hybrid, Groq Whisper, and non-transcribe Flash models).
+    - All ribbon adjustments act strictly as **temporary session overrides** (marked with `*`, subtle accent styling, and a 1-tap `↺ Reset` chip) and **never** overwrite `config.json` or saved SQLite Context Modes; overrides reset automatically when switching Context Mode or closing the keyboard (`onWindowHidden()`).
+  - **Swipeable Versioned History Cards (`src-tauri/src/mobile.rs`, `SwaralipiBridge.kt`, `SwaralipiInputMethodService.kt`):**
+    - Extended `get_recent_recordings_json` and `HistoryItem` with a deduplicated `versions` list (latest polished Phase 2 outputs + all Phase 1 raw tries with provider/model labels).
+    - Built `SwipeableHistoryCard` using stable Compose Foundation `HorizontalPager` + `rememberPagerState`, dot indicators, `1/N` counter, version badges (`✨` polished vs `🎙` raw), and tap-to-insert for the currently visible version.
+  - **Vibrant Multi-Ray Glowing Voice Wave Animation (`SwaralipiInputMethodService.kt`):**
+    - Upgraded `MorphingVoicePillButton` (recording pill `218.dp`) with a perceptual nonlinear amplitude boost (`raw^0.45`, `55 ms` response, `0.16` ambient base floor) so soft and normal speech visibly energize the animation.
+    - Rendered 18 multi-color glowing vertical energy rays (coral, amber gold, soft rose, iris, teal) with layered outer glow aura + vertical white-core gradient, 2 flowing harmonic sine ribbons, subtle logo halo pulse, and animated gradient pill border while keeping the circular mic idle state and timer cleanly intact.
+  - **Verification:** `SwaralipiBridge.kt`, `SwaralipiInputMethodService.kt`, and `mobile.rs` all balanced (`curly: 0 paren: 0`); zero `SwaralipiConfig.set(ActiveContextModeId|Language|SttProvider|Phase1Mode)` calls in IME; `npm run build` exited 0 (`2.29s`); `cargo test --offline --lib` passed all `42/42` tests (`2.93s`). No `git commit` or `git push` executed per user rule.
+- **Files created or changed:**
+  - `src-tauri/src/mobile.rs`
+  - `src-tauri/gen/android/app/src/main/java/com/swaralipi/app/SwaralipiBridge.kt`
+  - `src-tauri/gen/android/app/src/main/java/com/swaralipi/app/SwaralipiInputMethodService.kt`
+  - `PROGRESS.md`
+- **Deviations from the prompt:** None; combined `Phase 7(o)` and `Phase 7(p)` remain uncommitted in the working tree awaiting explicit user approval to commit and push.
+- **Ready for next phase?** Yes — ready to commit and push to trigger GitHub Actions Android/Windows builds once the user explicitly approves.

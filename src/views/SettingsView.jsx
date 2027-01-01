@@ -1708,15 +1708,30 @@ function PaneOverlay({ config, updateConfig }) {
   const [perms, setPerms] = useState({ microphone: false, overlay: false, accessibility: false });
   const [permBusy, setPermBusy] = useState(false);
 
-  async function refreshPerms() {
+  async function refreshPerms(allowAutoEnable = false) {
     try {
       const p = await invoke("get_android_permissions_status");
       if (p) {
-        setPerms({
+        const next = {
           microphone: !!p.microphone,
           overlay: !!p.overlay,
           accessibility: !!p.accessibility,
-        });
+        };
+        setPerms(next);
+        if (
+          allowAutoEnable &&
+          next.accessibility &&
+          config &&
+          !config.floating_bubble_enabled &&
+          !config.floating_bubble_user_off
+        ) {
+          await updateConfig({
+            ...config,
+            floating_bubble_enabled: true,
+            floating_bubble_user_off: false,
+          });
+          await invoke("refresh_floating_bubble").catch(() => {});
+        }
       }
     } catch {
       // Ignore on non-Android platforms
@@ -1725,10 +1740,10 @@ function PaneOverlay({ config, updateConfig }) {
 
   useEffect(() => {
     invoke("get_overlay_snoozed_until").then(setSnoozedUntil).catch(() => {});
-    refreshPerms();
+    refreshPerms(true);
     const onResume = () => {
       if (document.visibilityState === "visible") {
-        refreshPerms();
+        refreshPerms(true);
         invoke("get_overlay_snoozed_until").then(setSnoozedUntil).catch(() => {});
       }
     };
@@ -1738,7 +1753,7 @@ function PaneOverlay({ config, updateConfig }) {
       window.removeEventListener("focus", onResume);
       document.removeEventListener("visibilitychange", onResume);
     };
-  }, []);
+  }, [config?.floating_bubble_enabled, config?.floating_bubble_user_off]);
 
   const isSnoozed = snoozedUntil > Math.floor(Date.now() / 1000);
   const allGranted = perms.microphone && perms.overlay && perms.accessibility;
@@ -1754,7 +1769,11 @@ function PaneOverlay({ config, updateConfig }) {
   }
 
   async function handleToggleBubble(enabled) {
-    await updateConfig({ ...config, floating_bubble_enabled: enabled });
+    await updateConfig({
+      ...config,
+      floating_bubble_enabled: enabled,
+      floating_bubble_user_off: !enabled,
+    });
     await invoke("refresh_floating_bubble").catch(() => {});
   }
 
@@ -1766,7 +1785,7 @@ function PaneOverlay({ config, updateConfig }) {
       console.error(cmd, e);
     } finally {
       setTimeout(() => {
-        refreshPerms();
+        refreshPerms(true);
         setPermBusy(false);
       }, 600);
     }

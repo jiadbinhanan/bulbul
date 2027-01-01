@@ -328,6 +328,10 @@ pub struct Config {
     #[serde(default = "default_floating_bubble_enabled")]
     pub floating_bubble_enabled: bool,
 
+    /// True only when the user explicitly turns the Floating Bubble switch OFF in Settings.
+    #[serde(default)]
+    pub floating_bubble_user_off: bool,
+
     /// WebDAV Cloud Sync settings
     #[serde(default)]
     pub webdav_enabled: bool,
@@ -722,6 +726,7 @@ impl Default for Config {
             phase1_mode: default_phase1_mode(),
             phase2_enabled: default_phase2_enabled(),
             floating_bubble_enabled: default_floating_bubble_enabled(),
+            floating_bubble_user_off: false,
             webdav_enabled: false,
             webdav_url: String::new(),
             webdav_username: String::new(),

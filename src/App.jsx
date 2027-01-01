@@ -3,6 +3,7 @@
 
 import { useEffect, useRef, useState } from "react";
 import { invoke } from "@tauri-apps/api/core";
+import { getVersion } from "@tauri-apps/api/app";
 import { listen } from "@tauri-apps/api/event";
 import { getCurrentWindow } from "@tauri-apps/api/window";
 import HomeView from "./views/HomeView.jsx";
@@ -110,6 +111,7 @@ const SECTIONS = [
 ];
 
 function App() {
+  const [appVersion, setAppVersion] = useState("2.0.0");
   const [section, setSection] = useState("home");
   const [moreOpen, setMoreOpen] = useState(false); // mobile "More" sheet
   // Settings now lives as a modal popup over the rest of the app, not
@@ -201,6 +203,9 @@ function App() {
   }, [settingsOpen, settingsSection, moreOpen]);
 
   useEffect(() => {
+    getVersion().then((v) => {
+      if (v) setAppVersion(v);
+    }).catch(() => {});
     invoke("get_config").then((cfg) => {
       setConfig(cfg);
       // First-run Mac onboarding already owns this permission check. For a
@@ -549,7 +554,7 @@ function App() {
                   <img src={swaralipiMark} alt="" className="m-sheet-brand-mark" aria-hidden />
                   <span className="m-sheet-brand-text">swaralipi</span>
                 </span>
-                <span className="muted small">v1.2.2 · GPL-3.0</span>
+                <span className="muted small">v{appVersion} · GPL-3.0</span>
               </div>
             </div>
           </div>
@@ -711,7 +716,7 @@ function App() {
             <span className="dot" />
             <span>{statusLabel(status.state)}</span>
           </div>
-          <div className="version muted small">v1.2.2 · GPL-3.0</div>
+          <div className="version muted small">v{appVersion} · GPL-3.0</div>
         </div>
       </aside>
 

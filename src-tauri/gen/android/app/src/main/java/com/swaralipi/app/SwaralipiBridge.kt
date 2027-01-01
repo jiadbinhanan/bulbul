@@ -78,6 +78,14 @@ data class ProcessAudioResult(
     }
 }
 
+data class HistoryVersionItem(
+    val label: String,
+    val kind: String,
+    val provider: String,
+    val model: String,
+    val text: String
+)
+
 data class HistoryItem(
     val id: String,
     val createdAt: String,
@@ -85,7 +93,8 @@ data class HistoryItem(
     val activeText: String,
     val rawText: String,
     val mode: String,
-    val isPinned: Boolean
+    val isPinned: Boolean,
+    val versions: List<HistoryVersionItem> = emptyList()
 )
 
 data class VocabProfileItem(
@@ -279,15 +288,61 @@ object SwaralipiBridge {
             val list = mutableListOf<HistoryItem>()
             for (i in 0 until arr.length()) {
                 val o = arr.getJSONObject(i)
+                val versionsList = mutableListOf<HistoryVersionItem>()
+                val vArr = o.optJSONArray("versions")
+                if (vArr != null) {
+                    for (j in 0 until vArr.length()) {
+                        val v = vArr.optJSONObject(j) ?: continue
+                        val txt = v.optString("text", "")
+                        if (txt.isNotBlank()) {
+                            versionsList.add(
+                                HistoryVersionItem(
+                                    label = v.optString("label", "Version"),
+                                    kind = v.optString("kind", "raw"),
+                                    provider = v.optString("provider", ""),
+                                    model = v.optString("model", ""),
+                                    text = txt
+                                )
+                            )
+                        }
+                    }
+                }
+                val activeText = o.optString("active_text")
+                val rawText = o.optString("raw_text")
+                if (versionsList.isEmpty()) {
+                    if (activeText.isNotBlank()) {
+                        versionsList.add(
+                            HistoryVersionItem(
+                                label = o.optString("mode").ifBlank { "Final" },
+                                kind = if (rawText.isNotBlank() && rawText != activeText) "polished" else "raw",
+                                provider = "",
+                                model = "",
+                                text = activeText
+                            )
+                        )
+                    }
+                    if (rawText.isNotBlank() && rawText != activeText) {
+                        versionsList.add(
+                            HistoryVersionItem(
+                                label = "Raw Transcript",
+                                kind = "raw",
+                                provider = "",
+                                model = "",
+                                text = rawText
+                            )
+                        )
+                    }
+                }
                 list.add(
                     HistoryItem(
                         id = o.optString("id"),
                         createdAt = o.optString("created_at"),
                         durationMs = o.optLong("duration_ms"),
-                        activeText = o.optString("active_text"),
-                        rawText = o.optString("raw_text"),
+                        activeText = activeText,
+                        rawText = rawText,
                         mode = o.optString("mode"),
-                        isPinned = o.optBoolean("is_pinned", false)
+                        isPinned = o.optBoolean("is_pinned", false),
+                        versions = versionsList
                     )
                 )
             }

@@ -120,9 +120,6 @@ export default function HomeView({ displayName, avatarDataUrl, onNavigate }) {
             <h1>
               Welcome back{displayName && displayName.trim() ? `, ${displayName.trim()}` : ""}
             </h1>
-            <p className="muted small">
-              Local-first, mode-centric dictation. Transcribe offline with TinyASR (Bengali live streaming) or in the cloud via Google Gemini / Groq Whisper, with optional Phase 2 LLM formatting via Gemini, Groq, or Cerebras.
-            </p>
           </div>
         </div>
       </header>

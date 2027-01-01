@@ -2966,11 +2966,26 @@ async fn process_android_audio(
         });
 
     let use_local = pre_text.is_some() || local_asr::is_local_provider(requested_provider);
-    let use_hybrid = local_asr::is_hybrid_provider(requested_provider)
-        || opts
-            .hybrid_cleanup_enabled
-            .or_else(|| context_mode.as_ref().map(|m| m.hybrid_cleanup_enabled))
-            .unwrap_or(false);
+    let use_hybrid = if use_local {
+        if let Some(explicit_hy) = opts.hybrid_cleanup_enabled {
+            explicit_hy
+        } else if let Some(req) = opts
+            .stt_provider
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty() && *s != "auto")
+        {
+            local_asr::is_hybrid_provider(req)
+        } else {
+            local_asr::is_hybrid_provider(requested_provider)
+                || context_mode
+                    .as_ref()
+                    .map(|m| m.hybrid_cleanup_enabled)
+                    .unwrap_or(false)
+        }
+    } else {
+        false
+    };
 
     let has_gemini = cfg.has_gemini_key();
     let has_groq = cfg.has_api_key();
@@ -3120,13 +3135,16 @@ async fn process_android_audio(
             };
         }
         let audio_bytes = cloud_audio.as_deref().unwrap_or(&[]);
+        let gemini_pref_model = requested_stt_model.map(|m| {
+            model_registry::migrate_legacy_model("gemini", m).unwrap_or(m)
+        });
         match gemini::transcribe_with_fallback(
             &cfg,
             audio_bytes,
             &vocabulary,
             is_coding,
             Some(phase1_mode),
-            None,
+            gemini_pref_model,
             |failed, next, code| {
                 tracing::warn!("Android Gemini fallback: {failed} failed ({code}), trying {next}...");
             },
@@ -3203,13 +3221,16 @@ async fn process_android_audio(
             Err(e) => {
                 tracing::warn!("Android Groq STT failed ({e:#}), trying Gemini fallback if available");
                 if has_gemini {
+                    let gemini_pref_model = requested_stt_model.map(|m| {
+                        model_registry::migrate_legacy_model("gemini", m).unwrap_or(m)
+                    });
                     match gemini::transcribe_with_fallback(
                         &cfg,
                         audio_bytes,
                         &vocabulary,
                         is_coding,
                         Some(phase1_mode),
-                        None,
+                        gemini_pref_model,
                         |_, _, _| {},
                     )
                     .await
@@ -3659,6 +3680,48 @@ fn get_recent_recordings_json(limit: u32) -> String {
             .or_else(|| r.transcription_tries.last().map(|t| t.mode.clone()))
             .unwrap_or_else(|| "Voice".to_string());
 
+        let mut versions: Vec<Value> = Vec::new();
+        let mut seen_texts: Vec<String> = Vec::new();
+
+        // Latest polished/post-processed outputs first so page 0 is always the active final text.
+        for p in r.post_process_tries.iter().rev() {
+            let trimmed = p.output_text.trim().to_string();
+            if trimmed.is_empty() || seen_texts.iter().any(|s| s == &trimmed) {
+                continue;
+            }
+            seen_texts.push(trimmed);
+            let short_model = p.model.split('/').last().unwrap_or(&p.model);
+            let label = if p.mode_name.trim().is_empty() {
+                format!("Polished · {short_model}")
+            } else {
+                format!("{} · {short_model}", p.mode_name.trim())
+            };
+            versions.push(json!({
+                "label": label,
+                "kind": "polished",
+                "provider": p.provider,
+                "model": p.model,
+                "text": p.output_text,
+            }));
+        }
+
+        // Raw Phase 1 transcription tries (latest first).
+        for t in r.transcription_tries.iter().rev() {
+            let trimmed = t.transcript_text.trim().to_string();
+            if trimmed.is_empty() || seen_texts.iter().any(|s| s == &trimmed) {
+                continue;
+            }
+            seen_texts.push(trimmed);
+            let short_model = t.model.split('/').last().unwrap_or(&t.model);
+            versions.push(json!({
+                "label": format!("Raw · {short_model}"),
+                "kind": "raw",
+                "provider": t.provider,
+                "model": t.model,
+                "text": t.transcript_text,
+            }));
+        }
+
         list.push(json!({
             "id": r.recording.id,
             "created_at": r.recording.created_at,
@@ -3666,7 +3729,8 @@ fn get_recent_recordings_json(limit: u32) -> String {
             "active_text": active_text,
             "raw_text": raw_text,
             "mode": mode,
-            "is_pinned": r.recording.is_pinned
+            "is_pinned": r.recording.is_pinned,
+            "versions": versions
         }));
     }
     serde_json::to_string(&list).unwrap_or_else(|_| "[]".to_string())
