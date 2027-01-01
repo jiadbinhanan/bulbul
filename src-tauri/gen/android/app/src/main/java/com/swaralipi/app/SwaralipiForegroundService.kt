@@ -304,7 +304,7 @@ class SwaralipiForegroundService : Service() {
                 doneFlag.set(true)
                 uiHandler.removeCallbacks(phasePoller)
 
-                if (cancelled) return
+                if (cancelled) return@thread
 
                 if (result.activeText.isNotBlank()) {
                     val injected = TextInjector.inject(result.activeText)

@@ -878,3 +878,23 @@
   - `PROGRESS.md`
 - **Deviations from the prompt:** None.
 - **Ready for next phase?** Yes — awaiting GitHub Actions results for both Android APK and Windows installer builds.
+
+
+## Phase 7(u) — Fix Kotlin `return@thread` Compile Error in `SwaralipiForegroundService.kt` (`[android only]`)
+- **Phase / Status:** Phase 7(u) — PASS (Fixed single Kotlin error; pushed with `[android only]` so only Android APK rebuilds while Windows CI stays skipped)
+- **Commands run:**
+  - Inspected `D:\Downloads\Chrome\logs_143769944285\build\9_Build APK (arm64, release).txt`
+  - Node.js bare-`return` scan across all 6 Kotlin files
+  - `git add src-tauri/gen/android/app/src/main/java/com/swaralipi/app/SwaralipiForegroundService.kt PROGRESS.md`
+  - `git commit` with `[android only]` tag & `git push origin main`
+  - `gh run list --repo jiadbinhanan/swaralipi --limit 5`
+- **Key output:**
+  - Rust (`aarch64-linux-android`, including `mobile.rs`, `tinyasr`, `db.rs`, `config.rs`, `webdav.rs`) compiled cleanly on CI; Windows build (`53150740198`) passed per user confirmation.
+  - Sole Kotlin compiler error in `:app:compileUniversalReleaseKotlin`: `SwaralipiForegroundService.kt:307:32 'return' is prohibited here.` (`if (cancelled) return` inside non-inline `thread { ... }`).
+  - Fix: Changed line 307 to `if (cancelled) return@thread` (the surrounding `finally` block still executes cleanly to reset overlay phase and stop the session).
+  - Verified zero other prohibited bare `return` statements across all 6 modified Kotlin files.
+- **Files created or changed:**
+  - `src-tauri/gen/android/app/src/main/java/com/swaralipi/app/SwaralipiForegroundService.kt`
+  - `PROGRESS.md`
+- **Deviations from the prompt:** None.
+- **Ready for next phase?** Yes — awaiting GitHub Actions Android APK build result (Windows skipped as requested).
