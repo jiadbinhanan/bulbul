@@ -3627,7 +3627,8 @@ struct TransformSelectionOptions {
 }
 
 fn friendly_lang_name(code: &str) -> &str {
-    match code.trim().to_ascii_lowercase().as_str() {
+    let trimmed = code.trim();
+    match trimmed.to_ascii_lowercase().as_str() {
         "bn" | "bn-in" => "Bengali (বাংলা)",
         "en" | "en-us" | "en-in" => "English",
         "hi" | "hi-in" => "Hindi (हिन्दी)",
@@ -3636,7 +3637,7 @@ fn friendly_lang_name(code: &str) -> &str {
         "fr" => "French (Français)",
         "de" => "German (Deutsch)",
         "auto" | "" => "the detected source language",
-        other => other,
+        _ => trimmed,
     }
 }
 

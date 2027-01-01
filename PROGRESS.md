@@ -860,3 +860,21 @@
   - *(Plus uncommitted `Phase 7(r)` changes in `FloatingBubbleOverlay.kt`, `SwaralipiAccessibilityService.kt`, `SwaralipiForegroundService.kt`)*
 - **Deviations from the prompt:** None. Combined all requested retention, Phase 2 selection/translate, and bug fixes into a single phase (`Phase 7(s)`).
 - **Ready for next phase?** Yes — `Phase 7(r)` and `Phase 7(s)` are both verified locally and awaiting explicit user approval to commit and push (note: both Android and Windows CI workflows will trigger unless `[android only]` is requested in the commit message).
+
+
+## Phase 7(t) — Fix Android CI Lifetime Error (`E0515`) in `friendly_lang_name` & Trigger Both Android + Windows CI
+- **Phase / Status:** Phase 7(t) — PASS (Fix applied; pushed to `main` and triggered both Android and Windows CI workflows)
+- **Commands run:**
+  - Inspected `D:\Downloads\Chrome\logs_143767751714\build\9_Build APK (arm64, release).txt`
+  - `git add src-tauri/src/mobile.rs PROGRESS.md && git commit && git push origin main`
+  - `gh workflow run windows-dev.yml --ref main`
+  - `gh run list --limit 4`
+- **Key output:**
+  - Root cause in Android CI run `c8f259d`: `error[E0515]: cannot return value referencing temporary value` at `src/mobile.rs:3630` inside `friendly_lang_name(code: &str) -> &str` (fallback arm `other => other` referenced the temporary `code.trim().to_ascii_lowercase()` `String`). Zero other Rust errors reported (`swaralipi` failed due to that single error; `tinyasr` and `serde::Deserialize` compiled cleanly).
+  - Fix: Bound `let trimmed = code.trim();` before matching `trimmed.to_ascii_lowercase().as_str()`, and changed the fallback arm to `_ => trimmed,` so the returned `&str` borrows from the caller's input `code`.
+  - Pushed to `main` (triggers `android-dev.yml` automatically via `paths:`) and dispatched `windows-dev.yml` via `gh workflow run` (since `paths:` ignores `mobile.rs` and `c8f259d` had `[android only]`).
+- **Files created or changed:**
+  - `src-tauri/src/mobile.rs`
+  - `PROGRESS.md`
+- **Deviations from the prompt:** None.
+- **Ready for next phase?** Yes — awaiting GitHub Actions results for both Android APK and Windows installer builds.
