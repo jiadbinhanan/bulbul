@@ -1076,12 +1076,22 @@ kbd {
   align-items: center;
   justify-content: center;
   padding: 24px;
-  animation: settings-fade 130ms ease;
+  will-change: opacity;
+  animation: settings-fade var(--dur-enter, 180ms) var(--ease-enter, cubic-bezier(0.2, 0, 0, 1)) forwards;
+}
+
+.settings-backdrop.exiting {
+  animation: settings-fade-out var(--dur-exit, 125ms) var(--ease-exit, cubic-bezier(0.3, 0, 1, 1)) forwards;
 }
 
 @keyframes settings-fade {
   from { opacity: 0; }
   to   { opacity: 1; }
+}
+
+@keyframes settings-fade-out {
+  from { opacity: 1; }
+  to   { opacity: 0; }
 }
 
 .settings-modal {
@@ -1095,12 +1105,22 @@ kbd {
   display: flex;
   flex-direction: column;
   overflow: hidden;
-  animation: settings-pop 160ms cubic-bezier(0.18, 0.89, 0.32, 1.05);
+  will-change: transform, opacity;
+  animation: settings-pop var(--dur-enter, 180ms) var(--ease-enter, cubic-bezier(0.2, 0, 0, 1)) forwards;
+}
+
+.settings-backdrop.exiting .settings-modal {
+  animation: settings-pop-out var(--dur-exit, 125ms) var(--ease-exit, cubic-bezier(0.3, 0, 1, 1)) forwards;
 }
 
 @keyframes settings-pop {
-  from { transform: scale(0.96); opacity: 0; }
-  to   { transform: scale(1); opacity: 1; }
+  from { transform: translate3d(0, 8px, 0) scale(0.96); opacity: 0; }
+  to   { transform: translate3d(0, 0, 0) scale(1); opacity: 1; }
+}
+
+@keyframes settings-pop-out {
+  from { transform: translate3d(0, 0, 0) scale(1); opacity: 1; }
+  to   { transform: translate3d(0, 5px, 0) scale(0.97); opacity: 0; }
 }
 
 .settings-modal-header {
@@ -1530,10 +1550,13 @@ kbd {
 }
 
 .local-model-progress-fill {
+  width: 100%;
   height: 100%;
   border-radius: 999px;
   background: #5ec8c0;
-  transition: width 160ms ease;
+  transform-origin: left center;
+  will-change: transform;
+  transition: transform 160ms var(--ease-standard, cubic-bezier(0.22, 1, 0.36, 1));
 }
 
 .local-model-actions {
@@ -3801,6 +3824,12 @@ button.small {
   z-index: 100;
   -webkit-backdrop-filter: blur(4px);
   backdrop-filter: blur(4px);
+  will-change: opacity;
+  animation: settings-fade var(--dur-enter, 180ms) var(--ease-enter, cubic-bezier(0.2, 0, 0, 1)) forwards;
+}
+
+.modal-overlay.exiting {
+  animation: settings-fade-out var(--dur-exit, 125ms) var(--ease-exit, cubic-bezier(0.3, 0, 1, 1)) forwards;
 }
 
 .modal {
@@ -3810,6 +3839,12 @@ button.small {
   padding: 24px;
   max-width: 420px;
   width: calc(100% - 48px);
+  will-change: transform, opacity;
+  animation: settings-pop var(--dur-enter, 180ms) var(--ease-enter, cubic-bezier(0.2, 0, 0, 1)) forwards;
+}
+
+.modal-overlay.exiting .modal {
+  animation: settings-pop-out var(--dur-exit, 125ms) var(--ease-exit, cubic-bezier(0.3, 0, 1, 1)) forwards;
 }
 
 .modal h2 {
@@ -4052,6 +4087,11 @@ html.platform-android .m-sheet-overlay {
   z-index: 400;
   display: flex;
   align-items: flex-end;
+  will-change: opacity;
+  animation: settings-fade var(--dur-sheet-enter, 190ms) var(--ease-enter, cubic-bezier(0.2, 0, 0, 1)) forwards;
+}
+html.platform-android .m-sheet-overlay.exiting {
+  animation: settings-fade-out var(--dur-sheet-exit, 130ms) var(--ease-exit, cubic-bezier(0.3, 0, 1, 1)) forwards;
 }
 html.platform-android .m-sheet {
   width: 100%;
@@ -4061,11 +4101,19 @@ html.platform-android .m-sheet {
   padding: 8px 14px;
   /* Real inset, same as .m-tabbar. */
   padding-bottom: calc(var(--android-nav-inset, 24px) + 12px);
-  animation: m-sheet-up 180ms ease-out;
+  will-change: transform, opacity;
+  animation: m-sheet-up var(--dur-sheet-enter, 190ms) var(--ease-enter, cubic-bezier(0.2, 0, 0, 1)) forwards;
+}
+html.platform-android .m-sheet-overlay.exiting .m-sheet {
+  animation: m-sheet-down var(--dur-sheet-exit, 130ms) var(--ease-exit, cubic-bezier(0.3, 0, 1, 1)) forwards;
 }
 @keyframes m-sheet-up {
-  from { transform: translateY(24px); opacity: 0.6; }
-  to { transform: translateY(0); opacity: 1; }
+  from { transform: translate3d(0, 28px, 0); opacity: 0.65; }
+  to   { transform: translate3d(0, 0, 0); opacity: 1; }
+}
+@keyframes m-sheet-down {
+  from { transform: translate3d(0, 0, 0); opacity: 1; }
+  to   { transform: translate3d(0, 28px, 0); opacity: 0; }
 }
 html.platform-android .m-sheet-grab {
   width: 36px;

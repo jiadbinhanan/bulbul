@@ -46,7 +46,7 @@
 .combobox-trigger svg {
   color: var(--text-muted, rgba(0, 0, 0, 0.55));
   flex-shrink: 0;
-  transition: transform 140ms ease;
+  transition: transform var(--dur-popup-enter, 165ms) var(--ease-standard, cubic-bezier(0.22, 1, 0.36, 1));
 }
 
 .combobox-trigger.open svg {
@@ -74,6 +74,23 @@
   padding: 4px;
   max-height: 240px; /* keep in sync with LIST_MAX_HEIGHT in Combobox.jsx */
   overflow-y: auto;
+  transform-origin: top center;
+  will-change: transform, opacity;
+  animation: combobox-in var(--dur-popup-enter, 165ms) var(--ease-enter, cubic-bezier(0.2, 0, 0, 1)) forwards;
+}
+
+.combobox-list.exiting {
+  animation: combobox-out var(--dur-popup-exit, 115ms) var(--ease-exit, cubic-bezier(0.3, 0, 1, 1)) forwards;
+}
+
+@keyframes combobox-in {
+  from { opacity: 0; transform: translate3d(0, -4px, 0) scale(0.97); }
+  to { opacity: 1; transform: translate3d(0, 0, 0) scale(1); }
+}
+
+@keyframes combobox-out {
+  from { opacity: 1; transform: translate3d(0, 0, 0) scale(1); }
+  to { opacity: 0; transform: translate3d(0, -3px, 0) scale(0.98); }
 }
 
 /* Upward variant — applied when the JS detects there isn't enough room
@@ -83,6 +100,22 @@
   top: auto;
   bottom: calc(100% + 4px);
   box-shadow: 0 -8px 24px rgba(0, 0, 0, 0.18);
+  transform-origin: bottom center;
+  animation-name: combobox-in-up;
+}
+
+.combobox-list.up.exiting {
+  animation-name: combobox-out-up;
+}
+
+@keyframes combobox-in-up {
+  from { opacity: 0; transform: translate3d(0, 4px, 0) scale(0.97); }
+  to { opacity: 1; transform: translate3d(0, 0, 0) scale(1); }
+}
+
+@keyframes combobox-out-up {
+  from { opacity: 1; transform: translate3d(0, 0, 0) scale(1); }
+  to { opacity: 0; transform: translate3d(0, 3px, 0) scale(0.98); }
 }
 
 .combobox-item {

@@ -186,6 +186,12 @@ CREATE TABLE IF NOT EXISTS context_modes (
     updated_at              INTEGER,
     deleted_at              INTEGER
 );
+
+CREATE TABLE IF NOT EXISTS app_meta (
+    key         TEXT PRIMARY KEY,
+    value       TEXT NOT NULL,
+    updated_at  INTEGER NOT NULL DEFAULT 0
+);
 "#;
 
 const DEFAULT_TRANSFORMS: &[(&str, &str, &str)] = &[
@@ -3444,6 +3450,64 @@ pub fn delete_context_mode(db: &Db, id: i64) -> Result<()> {
     let conn = db.lock();
     conn.execute("UPDATE context_modes SET deleted_at = ?, updated_at = ? WHERE id = ?", params![now, now, id])?;
     Ok(())
+}
+
+pub fn get_app_meta(db: &Db, key: &str) -> Result<Option<String>> {
+    let conn = db.lock();
+    let val: Option<String> = conn
+        .query_row("SELECT value FROM app_meta WHERE key = ?", [key], |r| r.get(0))
+        .ok();
+    Ok(val)
+}
+
+pub fn set_app_meta(db: &Db, key: &str, value: &str) -> Result<()> {
+    let now = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|d| d.as_secs() as i64)
+        .unwrap_or(0);
+    let conn = db.lock();
+    conn.execute(
+        "INSERT INTO app_meta (key, value, updated_at) VALUES (?, ?, ?)
+         ON CONFLICT(key) DO UPDATE SET value = excluded.value, updated_at = excluded.updated_at",
+        params![key, value, now],
+    )?;
+    Ok(())
+}
+
+/// Resolves the single authoritative active Context Mode ID from SQLite `app_meta`,
+/// validating that the row still exists and is not deleted. Falls back to `fallback_id`
+/// (if valid) and finally to the first non-deleted mode in sort order.
+pub fn resolve_active_context_mode_id(db: &Db, fallback_id: i64) -> i64 {
+    let modes = list_context_modes(db).unwrap_or_default();
+    if modes.is_empty() {
+        return fallback_id.max(1);
+    }
+    if let Ok(Some(raw)) = get_app_meta(db, "active_context_mode_id") {
+        if let Ok(id) = raw.trim().parse::<i64>() {
+            if modes.iter().any(|m| m.id == id) {
+                return id;
+            }
+        }
+    }
+    if modes.iter().any(|m| m.id == fallback_id) {
+        return fallback_id;
+    }
+    modes[0].id
+}
+
+/// Persists the active Context Mode ID in SQLite `app_meta` after validating it
+/// against non-deleted rows (falling back to the first valid mode if missing).
+pub fn set_active_context_mode_id(db: &Db, requested_id: i64) -> Result<i64> {
+    let modes = list_context_modes(db)?;
+    let resolved = if modes.iter().any(|m| m.id == requested_id) {
+        requested_id
+    } else if let Some(first) = modes.first() {
+        first.id
+    } else {
+        requested_id.max(1)
+    };
+    set_app_meta(db, "active_context_mode_id", &resolved.to_string())?;
+    Ok(resolved)
 }
 
 

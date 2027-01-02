@@ -1,11 +1,12 @@
 // SPDX-License-Identifier: GPL-3.0-only
 // Copyright (c) 2026 Romanch Roshan Singh
 
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { invoke } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
 import { LANGUAGES, languageShortLabel } from "./constants/languages.js";
 import { providerDisplayName } from "./hooks/useModelRegistry.js";
+import { useAnimatedPresence } from "./hooks/useAnimatedPresence.js";
 import "./Overlay.css";
 
 const COMPACT_HEIGHT = 48;
@@ -162,12 +163,23 @@ export default function Overlay() {
     return () => document.removeEventListener("pointerdown", handlePointerDown, true);
   }, [langOpen, modeOpen]);
 
-  // Resize the overlay window when the dropdown opens or closes.
+  // Keep overlay window tall until dropdown exit animation finishes (~115ms),
+  // and grow window BEFORE triggering enter animation on open.
+  const langPresence = useAnimatedPresence(langOpen, { exitDuration: 115 });
+  const modePresence = useAnimatedPresence(modeOpen, { exitDuration: 115 });
+  const wasTallRef = useRef(false);
+  const anyDropdownOpen = langOpen || modeOpen;
+  const anyDropdownMounted = langPresence.mounted || modePresence.mounted;
+
   useEffect(() => {
-    const isAnyOpen = langOpen || modeOpen;
-    invoke("set_overlay_height", { height: isAnyOpen ? DROPDOWN_HEIGHT : COMPACT_HEIGHT })
-      .catch(() => {});
-  }, [langOpen, modeOpen]);
+    if (anyDropdownOpen) {
+      wasTallRef.current = true;
+      invoke("set_overlay_height", { height: DROPDOWN_HEIGHT }).catch(() => {});
+    } else if (!anyDropdownMounted && wasTallRef.current) {
+      wasTallRef.current = false;
+      invoke("set_overlay_height", { height: COMPACT_HEIGHT }).catch(() => {});
+    }
+  }, [anyDropdownOpen, anyDropdownMounted]);
 
   async function selectLanguage(code) {
     try {
@@ -214,8 +226,12 @@ export default function Overlay() {
     <div
       className={`overlay ${expanded ? "expanded" : "collapsed"} ${hovered ? "hovered" : ""} ${vertical ? "vertical" : ""} dock-${dockAnchor} ${dragging ? "dragging" : ""}`}
     >
-      {langOpen && (
-        <div className="lang-dropdown" role="listbox">
+      {langPresence.mounted && (
+        <div
+          className={`lang-dropdown ${langPresence.isClosing ? "exiting" : ""}`}
+          role="listbox"
+          onAnimationEnd={langPresence.onAnimationEnd}
+        >
           {LANGUAGES.map((l) => (
             <div
               key={l.code}
@@ -231,8 +247,13 @@ export default function Overlay() {
         </div>
       )}
 
-      {modeOpen && (
-        <div className="lang-dropdown" role="listbox" style={{ width: "230px" }}>
+      {modePresence.mounted && (
+        <div
+          className={`lang-dropdown ${modePresence.isClosing ? "exiting" : ""}`}
+          role="listbox"
+          style={{ width: "230px" }}
+          onAnimationEnd={modePresence.onAnimationEnd}
+        >
           <div style={{ padding: "6px 10px", fontSize: "11px", fontWeight: 600, color: "rgba(255,255,255,0.65)", borderBottom: "1px solid rgba(255,255,255,0.12)" }}>
             Select Active AI Mode:
           </div>

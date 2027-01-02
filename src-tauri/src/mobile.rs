@@ -246,7 +246,11 @@ fn get_config(app: tauri::AppHandle) -> Config {
     if let Ok(dir) = app.path().app_data_dir() {
         config::set_android_app_dir(dir);
     }
-    let cfg = read_config(&app).unwrap_or_default();
+    let mut cfg = read_config(&app).unwrap_or_default();
+    if let Ok(db) = open_migrated_db(Some(&app)) {
+        cfg.active_context_mode_id =
+            db::resolve_active_context_mode_id(&db, cfg.active_context_mode_id);
+    }
     mobile_config_defaults(cfg)
 }
 
@@ -256,10 +260,15 @@ fn get_config(app: tauri::AppHandle) -> Config {
 /// (Android's Context.getFilesDir() == Tauri's app_data_dir on this
 /// platform).
 #[tauri::command]
-fn save_config(app: tauri::AppHandle, new_cfg: Config) -> Result<(), String> {
+fn save_config(app: tauri::AppHandle, mut new_cfg: Config) -> Result<(), String> {
     let dir = app.path().app_data_dir().map_err(|e| e.to_string())?;
     config::set_android_app_dir(dir.clone());
     std::fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
+    // Never allow a stale React snapshot to overwrite the authoritative SQLite active Context Mode.
+    if let Ok(db) = open_migrated_db(Some(&app)) {
+        new_cfg.active_context_mode_id =
+            db::resolve_active_context_mode_id(&db, new_cfg.active_context_mode_id);
+    }
     if local_asr::is_local_provider(&new_cfg.stt_provider)
         && model_manager::is_pack_installed(model_manager::BENGALI_PACK_ID)
     {
@@ -267,9 +276,11 @@ fn save_config(app: tauri::AppHandle, new_cfg: Config) -> Result<(), String> {
     } else if !local_asr::is_local_provider(&new_cfg.stt_provider) {
         local_asr::unload();
     }
-    let path = dir.join(MOBILE_CONFIG_FILE);
-    let json = serde_json::to_string_pretty(&new_cfg).map_err(|e| e.to_string())?;
-    std::fs::write(path, json).map_err(|e| e.to_string())?;
+    config::save(&new_cfg).map_err(|e| e.to_string())?;
+    #[cfg(target_os = "android")]
+    {
+        let _ = jni_bridge::call_main_activity_static("refreshFloatingBubble");
+    }
     let _ = app.emit(
         "config-changed",
         json!({
@@ -277,6 +288,9 @@ fn save_config(app: tauri::AppHandle, new_cfg: Config) -> Result<(), String> {
             "stt_provider": new_cfg.stt_provider,
             "active_context_mode_id": new_cfg.active_context_mode_id,
             "android_live_typing": new_cfg.android_live_typing,
+            "overlay_opacity": new_cfg.overlay_opacity,
+            "overlay_size": new_cfg.overlay_size,
+            "floating_bubble_enabled": new_cfg.floating_bubble_enabled,
         }),
     );
     Ok(())
@@ -2150,22 +2164,23 @@ fn delete_context_mode(app: tauri::AppHandle, id: i64) -> Result<(), String> {
 }
 
 #[tauri::command]
-fn set_active_context_mode(app: tauri::AppHandle, id: i64) -> Result<(), String> {
-    let _ = open_migrated_db(Some(&app))?;
+fn set_active_context_mode(app: tauri::AppHandle, id: i64) -> Result<i64, String> {
+    let db = open_migrated_db(Some(&app))?;
+    let resolved = db::set_active_context_mode_id(&db, id).map_err(|e| format!("{e:#}"))?;
     let mut cfg = read_config(&app).unwrap_or_default();
-    cfg.active_context_mode_id = id;
+    cfg.active_context_mode_id = resolved;
     config::save(&cfg).map_err(|e| format!("{e:#}"))?;
-    let _ = app.emit("context-modes-changed", id);
+    let _ = app.emit("context-modes-changed", resolved);
     let _ = app.emit(
         "config-changed",
         json!({
             "language": cfg.language,
             "stt_provider": cfg.stt_provider,
-            "active_context_mode_id": id,
+            "active_context_mode_id": resolved,
             "android_live_typing": cfg.android_live_typing,
         }),
     );
-    Ok(())
+    Ok(resolved)
 }
 
 #[tauri::command]
@@ -2931,7 +2946,9 @@ async fn process_android_audio(
     };
 
     let recording_id = uuid::Uuid::new_v4().to_string();
-    let active_mode_id = opts.context_mode_id.unwrap_or(cfg.active_context_mode_id);
+    let active_mode_id = opts
+        .context_mode_id
+        .unwrap_or_else(|| db::resolve_active_context_mode_id(&db, cfg.active_context_mode_id));
     let context_mode = db::get_context_mode(&db, active_mode_id)
         .ok()
         .flatten()
@@ -4179,6 +4196,35 @@ pub mod jni_bridge {
         let json_str = get_context_modes_json();
         let out = env.new_string(&json_str).unwrap_or_else(|_| env.new_string("").unwrap());
         out.into_raw()
+    }
+
+    #[no_mangle]
+    pub extern "system" fn Java_com_swaralipi_app_SwaralipiBridge_getActiveContextModeId(
+        _env: JNIEnv,
+        _class: JClass,
+    ) -> jlong {
+        let cfg = config::load();
+        match open_migrated_db(None) {
+            Ok(db) => db::resolve_active_context_mode_id(&db, cfg.active_context_mode_id) as jlong,
+            Err(_) => cfg.active_context_mode_id.max(1) as jlong,
+        }
+    }
+
+    #[no_mangle]
+    pub extern "system" fn Java_com_swaralipi_app_SwaralipiBridge_setActiveContextModeId(
+        _env: JNIEnv,
+        _class: JClass,
+        id: jlong,
+    ) -> jlong {
+        let mut cfg = config::load();
+        let resolved = match open_migrated_db(None) {
+            Ok(db) => db::set_active_context_mode_id(&db, id as i64).unwrap_or(id as i64),
+            Err(_) => id as i64,
+        };
+        cfg.active_context_mode_id = resolved;
+        let _ = config::save(&cfg);
+        let _ = call_main_activity_static("notifyContextModeChanged");
+        resolved as jlong
     }
 
     #[no_mangle]

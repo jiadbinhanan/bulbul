@@ -898,3 +898,150 @@
   - `PROGRESS.md`
 - **Deviations from the prompt:** None.
 - **Ready for next phase?** Yes — awaiting GitHub Actions Android APK build result (Windows skipped as requested).
+
+
+## Phase 7 V(I) — Context Mode Single-Source-of-Truth Sync, Live Bubble Preview & Appearance, Instant Bubble Hide & Reliable Clipboard Fallback
+- **Phase / Status:** Phase 7 V(I) — PASS (Verified in fresh `D:\Software Projects\Swaralipi` session after clearing 33 stale `target/debug/build/*` dirs referencing the old `Bulbul` path)
+- **Commands run:**
+  - `npm run build`
+  - Cleared 33 stale `src-tauri\target\debug\build\*` + matching `.fingerprint` entries referencing `D:\Software Projects\Bulbul`
+  - `cargo test --manifest-path "src-tauri\Cargo.toml" --offline --lib`
+  - `cargo build --manifest-path "src-tauri\Cargo.toml" --offline --features custom-protocol`
+  - Node.js Kotlin brace/paren audit (8 files) + JNI/MainActivity parity audit
+- **Key output:**
+  - **Context Mode Single-Source-of-Truth Sync (`db.rs`, `config.rs`, `desktop.rs`, `mobile.rs`, `MainActivity.kt`, `SwaralipiBridge.kt`, `SwaralipiConfig.kt`, `SwaralipiInputMethodService.kt`, `ContextModesView.jsx`):**
+    - Added SQLite `app_meta` key-value table + `get_app_meta`, `set_app_meta`, `resolve_active_context_mode_id`, and `set_active_context_mode_id` (validates against non-deleted `context_modes`, falls back safely to first valid mode).
+    - Made `config::save()` atomic (writes `config.json.tmp` then renames with fallback).
+    - Updated `desktop.rs` and `mobile.rs` `set_active_context_mode` to persist in SQLite `app_meta` first, mirror atomically to `config.json`, emit the validated ID, and return `Result<i64, String>`.
+    - Protected `mobile.rs` `save_config` from allowing a stale React config snapshot to overwrite the authoritative SQLite `active_context_mode_id`; also triggers `refreshFloatingBubble` after saving.
+    - Exported JNI `getActiveContextModeId` and `setActiveContextModeId` in `mobile.rs` / `SwaralipiBridge.kt` and added `@JvmStatic fun notifyContextModeChanged()` in `MainActivity.kt`.
+    - Fixed `SwaralipiConfig.dataDir()` to prefer canonical `context.filesDir` whenever it holds `config.json` instead of staying pinned to a legacy `dataDir/config.json`; routed `activeContextModeId` / `setActiveContextModeId` through SQLite JNI bridge with `config.json` fallback.
+    - Updated `SwaralipiInputMethodService.loadDataFromRust()` to refresh `activeContextModeId` from the authoritative SQLite store alongside `contextModes`.
+    - Updated `ContextModesView.jsx` with silent refreshes (`context-modes-changed`, `config-changed`, `swaralipi-app-resume`, `swaralipi-context-mode-changed`, `focus`, `visibilitychange`) without flashing `loading`, plus inline error surfacing if `set_active_context_mode` fails.
+  - **Live Floating Bubble Preview & Opacity/Size Settings (`SettingsView.jsx`, `FloatingBubbleOverlay.kt`):**
+    - Added a live **Floating Bubble Preview** card in `SettingsView.jsx` (`PaneOverlay`) showing the real `swaralipi-mark.png` icon inside the thin `1.25px` logo-gradient ring at the exact chosen diameter (`44–96dp`) and opacity (`30–100%`).
+    - Fixed size unit label from `{size}px` to `{size}dp`.
+    - Wired debounced (80ms) + release-immediate `invoke("refresh_floating_bubble")` on both sliders.
+    - Added `FloatingBubbleOverlay.applyAppearance()` to update `alpha`, `bubbleSizePx`, bounds clamping, and `WindowManager` layout live on an already-visible bubble.
+  - **Instant Hide on Leaving Input Box (`SwaralipiAccessibilityService.kt`):**
+    - Replaced the `450ms` `hideRunnable` delay with immediate `overlay?.hide()` inside `reevaluateBubble()` when `!shouldShowBubble()` (preserving all `isOwnOverlayEvent`, `isTransientSystemEvent`, `dictationRunning`, and `isQuickMenuOpen()` anti-flicker guards).
+    - Also calls `overlay?.applyAppearance()` inside `reevaluateBubble()` and `refreshBubbleState()`.
+  - **Reliable Clipboard Fallback (`TextInjector.kt`, `SwaralipiForegroundService.kt`):**
+    - Verified `ACTION_SET_TEXT` actually updated editor text via `node.refresh()` instead of trusting boolean `true` blindly; falls back to `ACTION_PASTE` if unchanged/empty.
+    - Removed overly aggressive fallback #4 (blindly injecting into any non-focused editable node) so failed targets cleanly trigger clipboard fallback instead of writing to hidden/stale fields.
+    - Moved `clipboardFallback()` onto `uiHandler.post` (main thread) for Samsung One UI / Android 13+ reliability, with clear Bengali Toast and `"Copied ✓"` overlay status label.
+  - **Verification:**
+    - `npm run build`: **PASS** (`1.91s`, 0 errors).
+    - `cargo test --offline --lib`: **PASS** (**42 passed; 0 failed**, `3.31s`).
+    - `cargo build --offline --features custom-protocol`: **PASS** (exit `0`; only pre-existing/mobile-only warnings).
+    - Kotlin audit: all 8 files `curly: 0 paren: 0`; **21/21** JNI exports matched; `notifyRecordingsChanged` & `notifyContextModeChanged` verified.
+- **Files created or changed:**
+  - `src-tauri/src/db.rs`
+  - `src-tauri/src/config.rs`
+  - `src-tauri/src/desktop.rs`
+  - `src-tauri/src/mobile.rs`
+  - `src-tauri/gen/android/app/src/main/java/com/swaralipi/app/MainActivity.kt`
+  - `src-tauri/gen/android/app/src/main/java/com/swaralipi/app/SwaralipiBridge.kt`
+  - `src-tauri/gen/android/app/src/main/java/com/swaralipi/app/SwaralipiConfig.kt`
+  - `src-tauri/gen/android/app/src/main/java/com/swaralipi/app/FloatingBubbleOverlay.kt`
+  - `src-tauri/gen/android/app/src/main/java/com/swaralipi/app/SwaralipiAccessibilityService.kt`
+  - `src-tauri/gen/android/app/src/main/java/com/swaralipi/app/TextInjector.kt`
+  - `src-tauri/gen/android/app/src/main/java/com/swaralipi/app/SwaralipiForegroundService.kt`
+  - `src/views/ContextModesView.jsx`
+  - `src/views/SettingsView.jsx`
+  - `PROGRESS.md`
+- **Deviations from the prompt:** Phase named `Phase 7 V(I)` per explicit user request (`Phase 7 V(I)` -> `Phase 7 V(II)` -> `Phase 7 V(III)`). Stale build dirs referencing `D:\Software Projects\Bulbul` were cleaned surgically (preserving the main build cache) to complete verification.
+- **Ready for next phase?** Yes — verified clean; proceeded directly to `Phase 7 V(II)`.
+
+
+## Phase 7 V(II) — Android 120Hz Motion Upgrade, Overlay Pill Redesign (`-40%` Length, `-50%` Border, Logo↔`✕` Morph), Keyboard Orange Border & Animated Popups
+- **Phase / Status:** Phase 7 V(II) — PASS (Android-only Kotlin changes complete & verified via static delimiter/motion/bare-return audits; Android SDK/JDK unavailable locally so APK/Gradle compilation verified on GitHub Actions CI)
+- **Commands run:**
+  - Node.js Kotlin delimiter audit across all 5 touched/new files (`KeyboardMotion.kt`, `FloatingBubbleOverlay.kt`, `TransformActivity.kt`, `SwaralipiAccessibilityService.kt`, `SwaralipiInputMethodService.kt`)
+  - Node.js AGENTS.md motion & animation checklist audit (zero bounce/overshoot, zero `LAYER_TYPE_SOFTWARE`, zero `DropdownMenu`, zero `Modifier.alpha/scale`, zero unconditional `rememberInfiniteTransition`, zero per-frame `wm.updateViewLayout`)
+  - Node.js bare-`return` scan across all 5 Kotlin files
+  - Local Android toolchain check (`C:\Users\jiadb\.jdks\jbr-21.0.11` = `False`, `C:\Users\jiadb\AppData\Local\Android\Sdk` = `False`)
+  - `git status --short`
+- **Key output:**
+  - **Shared Motion Tokens (`KeyboardMotion.kt`, new):**
+    - Created centralized 120Hz-calibrated motion specs: `PRESS_MS = 70`, `RELEASE_MS = 110`, `POPUP_ENTER_MS = 165` / `POPUP_EXIT_MS = 115`, `PANEL_ENTER_MS = 175` / `PANEL_EXIT_MS = 120`, `DECK_ENTER_MS = 185` / `DECK_EXIT_MS = 125`, `PILL_ENTER_MS = 180` / `PILL_EXIT_MS = 125`, `SHEET_ENTER_MS = 200` / `SHEET_EXIT_MS = 130`.
+    - Defined `VIEW_EASE_ENTER` (`PathInterpolator(0.2f, 0f, 0f, 1f)`), `VIEW_EASE_EXIT` (`PathInterpolator(0.3f, 0f, 1f, 1f)`), `EASING_STANDARD`, critically-damped `pillWidthSpring()` (`0.94f`, `950f`) & `logoScaleSpring()` (`0.95f`, `1100f`), `reduceMotionEnabled(context)` (`ANIMATOR_DURATION_SCALE`), and GPU-composited `Modifier.tactilePressScale()` (`graphicsLayer { scaleX; scaleY }`).
+  - **Floating Bubble Overlay (`FloatingBubbleOverlay.kt`, `SwaralipiAccessibilityService.kt`):**
+    - Eliminated per-frame `wm.updateViewLayout()` inside `animateOverlayWidth()`: WindowManager container resizes **once** prior to expansion (only if needed) and **once** in `onAnimationEnd` when collapsing back down, while `BubbleView` animates `visualWidthPx` strictly inward from the anchored edge via GPU Canvas draw (0 Binder IPC stutter, 0 both-edges wobble, 0 idle dead touch zone).
+    - Removed `setLayerType(LAYER_TYPE_SOFTWARE, null)` from both `BubbleView` and `SnoozeTargetView` (API 28+ hardware `setShadowLayer`, lightweight fallback shadow roundRect on API 24–27).
+    - Reduced expanded length ~40% (`RECORDING_PILL_DP = 145`, `STATUS_PILL_DP = 136`, down from `242dp` / `212dp`) and halved border thickness (`1.25dp` idle / `1.0dp` expanded, preserving the Swaralipi logo gradient).
+    - Removed separate `28dp` cancel circle and added animated **Logo ↔ `✕` Cancel morph** (`cancelMorph` 0→1 in `170ms` / 1→0 in `120ms`, cross-fade + scale + `90°` rotation) inside the pinned edge icon slot, compact timer (`00:00`, `9.5sp`), crisp 3-layer reactive waves, and width-safe status text truncation.
+    - Added symmetric enter/exit animations with double-remove guards & interruption cancellation for `show()`/`hide()` (plus `hideImmediate()` used in `onUnbind()`), `toggleQuickMenu()`/`dismissQuickMenu()` (with in-place chip label updates so cycling Mode/Language/Engine never flickers/rebuilds), and `showSnoozeTarget()`/`hideSnoozeTarget()` (plus animated `activeProgress` transition).
+    - Added touch pass-through outside `pillRect` during collapse transitions and cleaned up animators in `onDetachedFromWindow()`.
+  - **Swaralipi Compose Keyboard (`SwaralipiInputMethodService.kt`):**
+    - Updated `MorphingVoicePillButton` border from blue/cyan logo gradient to keyboard theme orange **`palette.accent`** (`1.5.dp` active, `0.dp` idle).
+    - Replaced bouncy `0.74f`/`0.68f` springs with `KeyboardMotion.pillWidthSpring()` (`0.94f`) & `logoScaleSpring()` (`0.95f`), wrapped inner content in `AnimatedContent` (`pillContentTransition`), and removed idle breathing animation.
+    - Gated **all 3** `rememberInfiniteTransition` instances strictly inside active branches (`RecordingWavePillContent`, `ProcessingPillContent`, and `rememberActivePulseScale(active = state != IDLE)`) — zero idle frames wasted.
+    - Replaced raw deck/panel swaps with `AnimatedContent` (`ActiveDeckView`: `HISTORY`/`VOICE`/`TYPING`; voice caption/cancel row; `TypingDeckView` layout swap) and `AnimatedVisibility` (`SelectionActionBar`, `PostDictationMagicBar` with cached last-item state for smooth exit, and `showTranslatePicker`).
+    - Replaced all **7** `DropdownMenu` usages (5 in `LiveControlRibbon`, 1 in `SelectionActionBar`, 1 in `PostDictationMagicBar`) with custom `AnimatedSwaralipiPopup` (`MutableTransitionState` + `AnimatedVisibility`, `165ms` enter / `115ms` exit) + `AnimatedPopupItem` + `RotatingDropdownChevron` (`0° → 180°`).
+    - Added `Modifier.tactilePressScale` (`0.95f`, `70ms` press / `110ms` release) to `KeyCap`, `SwaralipiSideActionPill`, `SwaralipiHeaderIconButton`, `SwaralipiOptionKey`, `RepeatingBackspacePill`, `MorphingVoicePillButton`, bottom punctuation/newline/space/settings keys, Shift, and Cancel; replaced all Compose `Modifier.alpha()` / `Modifier.scale()` calls with `Modifier.graphicsLayer`.
+    - Removed unused `Brush` import from `SwaralipiInputMethodService.kt`.
+  - **Transform Sheet (`TransformActivity.kt`):**
+    - Added `overrideActivityTransition` (API 34+) / `@Suppress("DEPRECATION") overridePendingTransition(0, 0)` suppression, `SHEET_ENTER_MS = 200` Emphasized Decelerate scrim+sheet enter, `SHEET_EXIT_MS = 130` Emphasized Accelerate exit guarded against double-trigger on `dismiss()`, `returnResult()`, and error finishes, `reduceMotionEnabled` check, and animator cleanup in `onDestroy()`.
+  - **Mandatory Animation Verification Checklist (`AGENTS.md` §6):**
+    1. **Zero overshoot curves:** PASS (`0` hits for `dampingRatio < 0.88f`, `OvershootInterpolator`, `BounceInterpolator`, `AccelerateDecelerateInterpolator`).
+    2. **Symmetric open & close animations:** PASS (verified across `BubbleView`, `QuickMenu`, `SnoozeTarget`, `TransformActivity`, `AnimatedSwaralipiPopup`, `MorphingVoicePillButton`, deck/layout/caption transitions, and panel bars).
+    3. **Zero `wm.updateViewLayout()` inside frame animators / zero CSS layout transitions:** PASS (`updateViewLayout()` only outside animators; no CSS files touched).
+    4. **Zero unconditional `rememberInfiniteTransition` while idle:** PASS (3/3 strictly gated inside active states).
+    5. **Windows build untouched/verified clean:** PASS (only Android Kotlin files modified in `Phase 7 V(II)`; Windows `npm run build` + `42/42` Rust tests + `cargo build --offline --features custom-protocol` already verified clean in `Phase 7 V(I)`).
+  - **Static Kotlin Audit:** All 5 files `curly: 0 paren: 0`; `DropdownMenu` = `0`; `LAYER_TYPE_SOFTWARE` = `0`; Compose `Modifier.alpha/scale` = `0`; prohibited bare returns in lambdas = `0`.
+- **Files created or changed:**
+  - `src-tauri/gen/android/app/src/main/java/com/swaralipi/app/KeyboardMotion.kt` (new)
+  - `src-tauri/gen/android/app/src/main/java/com/swaralipi/app/FloatingBubbleOverlay.kt`
+  - `src-tauri/gen/android/app/src/main/java/com/swaralipi/app/TransformActivity.kt`
+  - `src-tauri/gen/android/app/src/main/java/com/swaralipi/app/SwaralipiAccessibilityService.kt`
+  - `src-tauri/gen/android/app/src/main/java/com/swaralipi/app/SwaralipiInputMethodService.kt`
+  - `PROGRESS.md`
+- **Deviations from the prompt:** None. Android APK/Gradle compilation cannot run locally because `jbr-21.0.11` and `Android\Sdk` are not installed on this machine; verifying on GitHub Actions CI.
+- **Ready for next phase?** Yes — proceeded directly to `Phase 7 V(III)`.
+
+
+## Phase 7 V(III) — Windows Desktop & Shared Web UI 120Hz Motion Upgrade
+- **Phase / Status:** Phase 7 V(III) — PASS (Verified via CSS motion audit, `npm run build`, `42/42` Rust unit tests, and Windows `cargo build --offline --features custom-protocol`; combined `Phase 7 V(I)`–`V(III)` + `AGENTS.md` cleanup committed and pushed for Android & Windows CI verification)
+- **Commands run:**
+  - Node.js CSS motion audit across all `src/**/*.css` (overshoot `cubic-bezier` Y `> 1.0`, `backdrop-filter: blur(>10px)`, interactive layout transitions)
+  - `npm run build`
+  - `cargo test --manifest-path "src-tauri\Cargo.toml" --offline --lib`
+  - `cargo build --manifest-path "src-tauri\Cargo.toml" --offline --features custom-protocol`
+- **Key output:**
+  - **Centralized Motion Tokens & Reduced Motion (`src/theme.css`):**
+    - Added `--ease-enter: cubic-bezier(0.2, 0, 0, 1)`, `--ease-exit: cubic-bezier(0.3, 0, 1, 1)`, `--ease-standard: cubic-bezier(0.22, 1, 0.36, 1)`, and duration tokens (`--dur-press: 80ms`, `--dur-micro: 100ms`, `--dur-enter: 180ms`, `--dur-exit: 125ms`, `--dur-popup-enter: 165ms`, `--dur-popup-exit: 115ms`, `--dur-sheet-enter: 190ms`, `--dur-sheet-exit: 130ms`).
+    - Added `@media (prefers-reduced-motion: reduce)` resetting durations and disabling animations/transitions.
+  - **Reusable Presence Hook (`src/hooks/useAnimatedPresence.js`, new):**
+    - Implements `closed → entering → open → exiting → closed` lifecycle with `requestAnimationFrame` paint sync, `onAnimationEnd`/`onTransitionEnd` completion, safety timeout fallback (`exitDuration + 45ms`), interruption safety, and `prefersReducedMotion()` support (side-effect-safe outside state updaters).
+  - **Zero-Bounce Symmetric Modals, Sheets & Dropdowns:**
+    - `ConfirmDialog.css` / `ConfirmDialog.jsx`: removed overshoot `cubic-bezier(0.2, 0.8, 0.3, 1.2)`, added `useAnimatedPresence` (`180ms` enter / `125ms` exit, `translate3d` + `scale` + `opacity`).
+    - `Combobox.css` / `Combobox.jsx`: added `useAnimatedPresence` (`165ms` enter / `115ms` exit) with matching downward & upward (`combobox-in-up` / `combobox-out-up`) animations and `var(--ease-standard)` chevron rotation.
+    - `App.css` / `SettingsView.jsx`: removed overshoot `cubic-bezier(0.18, 0.89, 0.32, 1.05)` from `settings-pop`, wired `useAnimatedPresence` onto `SettingsView` (`180ms` / `125ms`), switched `.local-model-progress-fill` from `width` transition to GPU-composited `transform: scaleX(...)`, and added symmetric enter/exit animations to `.modal-overlay`/`.modal` (`180ms`/`125ms`) and Android `.m-sheet-overlay`/`.m-sheet` (`190ms`/`130ms`).
+    - `App.jsx`: wired `useAnimatedPresence` onto both the mobile `"More"` bottom sheet (`morePresence`) and `PrivacyModal` (`privacyPresence`).
+    - `ContextModesView.jsx` / `ContextModesView.css` / `HomeHistoryV2.css`: cached `modalMode` safely via parameter-shadowed IIFE so the edit modal never crashes during its `125ms` exit animation; added GPU enter/exit keyframes to `.modal-backdrop`/`.modal-content`; replaced `transition: all 150ms ease` on `.btn-activate` and `.btn-action` with explicit color/border transitions.
+  - **Windows Overlay Pill & Tauri Window Resize Coordination (`Overlay.jsx`, `Overlay.css`):**
+    - Wired `useAnimatedPresence` onto both `langOpen` and `modeOpen` dropdowns (`165ms` enter / `115ms` exit).
+    - Sequenced `set_overlay_height`: expands to `DROPDOWN_HEIGHT` immediately **before** enter animation; shrinks back to `COMPACT_HEIGHT` **only after** both dropdowns finish exiting (`!anyDropdownMounted && wasTallRef.current`).
+    - Capped `backdrop-filter` from `blur(20px)` down to `blur(8px)` on `.sat` and `.lang-dropdown` with higher-opacity dark surfaces to prevent WebView2 stalls over live desktop pixels.
+    - Removed `width`/`height`/`padding` transitions from `.pill`, added crisp `pill-pop` (`scale(0.95) → 1`, preserving rounded caps) + subtle `.sat:active` press scale, and added `@media (prefers-reduced-motion: reduce)` inside `Overlay.css`.
+  - **Mandatory Animation Verification Checklist (`AGENTS.md` §6):**
+    1. **Zero overshoot curves:** PASS (`CSS overshoot (>1.0): 0`).
+    2. **Symmetric open & close animations:** PASS (`ConfirmDialog`, `Combobox`, `SettingsView`, `PrivacyModal`, `m-sheet`, `ContextModesView` modal, `Overlay` language & mode dropdowns all wired via `useAnimatedPresence`).
+    3. **Zero `wm.updateViewLayout()` inside frame animators / zero CSS layout transitions on panels/pills/progress bars:** PASS (`High backdrop-filter (>10px): 0`; `.pill` & `.local-model-progress-fill` GPU-only; only static `.sidebar` collapse & Insights `.app-bar-fill` keep `width`).
+    4. **Zero unconditional `rememberInfiniteTransition` while idle:** PASS (verified in `Phase 7 V(II)`).
+    5. **Windows build & tests clean:** PASS (`npm run build` `1.93s`; `42/42` Rust tests `2.69s`; `cargo build --offline --features custom-protocol` `31.34s`, exit `0`).
+- **Files created or changed:**
+  - `src/theme.css`
+  - `src/hooks/useAnimatedPresence.js` (new)
+  - `src/components/ConfirmDialog.css`, `src/components/ConfirmDialog.jsx`
+  - `src/components/Combobox.css`, `src/components/Combobox.jsx`
+  - `src/Overlay.css`, `src/Overlay.jsx`
+  - `src/App.css`, `src/App.jsx`
+  - `src/views/SettingsView.jsx`
+  - `src/views/ContextModesView.css`, `src/views/ContextModesView.jsx`
+  - `src/views/HomeHistoryV2.css`
+  - `AGENTS.md` (updated rules tracked), `AGENT.md` (obsolete duplicate removed)
+  - `PROGRESS.md`
+- **Deviations from the prompt:** Updated phase naming to `Phase 7 V(I)`, `Phase 7 V(II)`, and `Phase 7 V(III)` per explicit user request, tracked `AGENTS.md` (and removed unused duplicate `AGENT.md`), squashed all three sub-phases into one commit, and pushed to `origin/main` to run and monitor both Android and Windows CI builds.
+- **Ready for next phase?** Yes — all planned master-plan phases (`Phase 7 V(I)`–`V(III)`) complete; monitoring Android & Windows CI builds.

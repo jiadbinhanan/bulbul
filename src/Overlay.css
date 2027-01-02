@@ -90,12 +90,12 @@ html, body, #root {
   letter-spacing: 0.02em;
   box-shadow: 0 6px 18px rgba(0, 0, 0, 0.4);
   overflow: hidden;
+  will-change: transform, opacity;
   transition:
-    width 220ms cubic-bezier(0.22, 1, 0.36, 1),
-    height 220ms cubic-bezier(0.22, 1, 0.36, 1),
-    padding 220ms cubic-bezier(0.22, 1, 0.36, 1),
-    background 200ms ease,
-    border-color 200ms ease;
+    transform 165ms cubic-bezier(0.2, 0, 0, 1),
+    opacity 150ms cubic-bezier(0.2, 0, 0, 1),
+    background-color 160ms ease,
+    border-color 160ms ease;
 }
 
 .expanded .pill {
@@ -103,10 +103,16 @@ html, body, #root {
   height: 26px;
   padding: 0 10px;
   gap: 8px;
-  background: rgba(14, 14, 14, 0.92);
+  background: rgba(14, 14, 14, 0.94);
   /* Restore the filled dark look + faint rim once expanded/active; the
      light outline is only for the idle (collapsed) capsule. */
   border-color: rgba(255, 255, 255, 0.08);
+  animation: pill-pop 165ms cubic-bezier(0.2, 0, 0, 1);
+}
+
+@keyframes pill-pop {
+  from { opacity: 0.72; transform: scale(0.95); }
+  to   { opacity: 1; transform: scale(1); }
 }
 
 .hovered.expanded .pill {
@@ -187,9 +193,9 @@ html, body, #root {
   height: 26px;
   min-width: 26px;
   padding: 0 7px;
-  background: rgba(14, 14, 14, 0.92);
-  -webkit-backdrop-filter: blur(20px);
-  backdrop-filter: blur(20px);
+  background: rgba(16, 16, 18, 0.95);
+  -webkit-backdrop-filter: blur(8px);
+  backdrop-filter: blur(8px);
   border: 1px solid rgba(255, 255, 255, 0.08);
   border-radius: 999px;
   color: #e6e6e6;
@@ -201,14 +207,19 @@ html, body, #root {
   align-items: center;
   justify-content: center;
   box-shadow: 0 6px 18px rgba(0, 0, 0, 0.4);
-  transition: transform 180ms cubic-bezier(0.22, 1, 0.36, 1), border-color 160ms ease, background 160ms ease;
+  will-change: transform, opacity;
+  transition: transform 90ms cubic-bezier(0.22, 1, 0.36, 1), border-color 140ms ease, background-color 140ms ease;
   opacity: 0;
-  transform: translateY(6px) scale(0.92);
-  animation: sat-in 200ms cubic-bezier(0.22, 1, 0.36, 1) forwards;
+  transform: translate3d(0, 5px, 0) scale(0.93);
+  animation: sat-in 170ms cubic-bezier(0.2, 0, 0, 1) forwards;
+}
+
+.sat:active {
+  transform: translate3d(0, 0, 0) scale(0.94);
 }
 
 @keyframes sat-in {
-  to { opacity: 1; transform: translateY(0) scale(1); }
+  to { opacity: 1; transform: translate3d(0, 0, 0) scale(1); }
 }
 
 .sat:hover {
@@ -359,22 +370,44 @@ html, body, #root {
   width: 200px;
   max-height: 200px;
   overflow-y: auto;
-  background: rgba(14, 14, 14, 0.94);
-  -webkit-backdrop-filter: blur(20px);
-  backdrop-filter: blur(20px);
-  border: 1px solid rgba(255, 255, 255, 0.08);
+  background: rgba(16, 16, 18, 0.96);
+  -webkit-backdrop-filter: blur(8px);
+  backdrop-filter: blur(8px);
+  border: 1px solid rgba(255, 255, 255, 0.09);
   border-radius: 12px;
   padding: 4px 0;
   box-shadow: 0 12px 36px rgba(0, 0, 0, 0.55);
+  will-change: transform, opacity;
   opacity: 0;
-  transform: translateY(6px) scale(0.97);
-  animation: dropdown-in 200ms cubic-bezier(0.22, 1, 0.36, 1) forwards;
+  transform: translate3d(0, 6px, 0) scale(0.97);
+  animation: dropdown-in 165ms cubic-bezier(0.2, 0, 0, 1) forwards;
   scrollbar-width: thin;
   scrollbar-color: #2a2a2a transparent;
 }
 
+.lang-dropdown.exiting {
+  animation: dropdown-out 115ms cubic-bezier(0.3, 0, 1, 1) forwards;
+}
+
 @keyframes dropdown-in {
-  to { opacity: 1; transform: translateY(0) scale(1); }
+  to { opacity: 1; transform: translate3d(0, 0, 0) scale(1); }
+}
+
+@keyframes dropdown-out {
+  from { opacity: 1; transform: translate3d(0, 0, 0) scale(1); }
+  to   { opacity: 0; transform: translate3d(0, 5px, 0) scale(0.97); }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .pill,
+  .sat,
+  .lang-dropdown,
+  .bars span,
+  .spinner {
+    animation-duration: 0.01ms !important;
+    animation-iteration-count: 1 !important;
+    transition-duration: 0.01ms !important;
+  }
 }
 
 .lang-dropdown::-webkit-scrollbar { width: 6px; }

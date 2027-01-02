@@ -2,6 +2,7 @@
 // Copyright (c) 2026 Romanch Roshan Singh
 
 import { useEffect, useRef, useState } from "react";
+import { useAnimatedPresence } from "../hooks/useAnimatedPresence.js";
 import "./Combobox.css";
 
 /**
@@ -85,6 +86,7 @@ export default function Combobox({
 
   const selected = options.find((o) => o.code === value) || options[0];
   const widthStyle = typeof width === "number" ? `${width}px` : width;
+  const listPresence = useAnimatedPresence(open, { exitDuration: 115 });
 
   return (
     <div
@@ -105,8 +107,12 @@ export default function Combobox({
         <span className="combobox-value">{selected?.label ?? ""}</span>
         <ComboChevron />
       </button>
-      {open && (
-        <div className={`combobox-list ${direction === "up" ? "up" : ""}`} role="listbox">
+      {listPresence.mounted && (
+        <div
+          className={`combobox-list ${direction === "up" ? "up" : ""} ${listPresence.isClosing ? "exiting" : ""}`}
+          role="listbox"
+          onAnimationEnd={listPresence.onAnimationEnd}
+        >
           {options.map((o) => (
             <button
               key={o.code}

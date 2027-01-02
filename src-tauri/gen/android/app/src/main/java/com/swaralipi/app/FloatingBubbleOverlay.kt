@@ -4,6 +4,8 @@
 package com.swaralipi.app
 
 import android.accessibilityservice.AccessibilityService
+import android.animation.Animator
+import android.animation.AnimatorListenerAdapter
 import android.animation.ValueAnimator
 import android.content.Context
 import android.content.Intent
@@ -17,6 +19,8 @@ import android.graphics.Path
 import android.graphics.PixelFormat
 import android.graphics.RectF
 import android.graphics.Shader
+import android.graphics.Typeface
+import android.graphics.drawable.GradientDrawable
 import android.os.Build
 import android.os.Handler
 import android.os.Looper
@@ -27,8 +31,9 @@ import android.view.Gravity
 import android.view.MotionEvent
 import android.view.View
 import android.view.WindowManager
-import android.view.animation.DecelerateInterpolator
 import android.view.animation.LinearInterpolator
+import android.widget.LinearLayout
+import android.widget.TextView
 import android.widget.Toast
 import kotlin.math.abs
 import kotlin.math.pow
@@ -58,10 +63,13 @@ class FloatingBubbleOverlay(
     private var windowManager: WindowManager? = null
     private var bubbleView: BubbleView? = null
     private var bubbleParams: WindowManager.LayoutParams? = null
+    private var hidingBubble = false
     private var snoozeTargetView: SnoozeTargetView? = null
+    private var snoozeRemoving = false
     private var snoozeCenterX = 0
     private var snoozeCenterY = 0
     private var quickMenuView: View? = null
+    private var quickMenuRemoving = false
     private var anchorX = 0
     private var anchorY = 0
     private var bubbleSizePx = 0
@@ -69,11 +77,33 @@ class FloatingBubbleOverlay(
     private var widthAnimator: ValueAnimator? = null
     private val uiHandler = Handler(Looper.getMainLooper())
 
-    fun isShowing(): Boolean = bubbleView != null
-    fun isQuickMenuOpen(): Boolean = quickMenuView != null
+    fun isShowing(): Boolean = bubbleView != null && !hidingBubble
+    fun isQuickMenuOpen(): Boolean = quickMenuView != null && !quickMenuRemoving
 
     fun show(): Boolean {
-        if (bubbleView != null) return true
+        val existing = bubbleView
+        if (existing != null) {
+            // Interrupt any in-flight hide exit animation cleanly.
+            if (hidingBubble) {
+                hidingBubble = false
+                existing.animate().cancel()
+                val targetAlpha = SwaralipiConfig.overlayOpacity(service)
+                if (KeyboardMotion.reduceMotionEnabled(service)) {
+                    existing.alpha = targetAlpha
+                    existing.scaleX = 1f
+                    existing.scaleY = 1f
+                } else {
+                    existing.animate()
+                        .alpha(targetAlpha)
+                        .scaleX(1f)
+                        .scaleY(1f)
+                        .setDuration(KeyboardMotion.PILL_ENTER_MS.toLong())
+                        .setInterpolator(KeyboardMotion.VIEW_EASE_ENTER)
+                        .start()
+                }
+            }
+            return true
+        }
         val wm = service.getSystemService(Context.WINDOW_SERVICE) as? WindowManager ?: return false
         windowManager = wm
 
@@ -88,7 +118,7 @@ class FloatingBubbleOverlay(
             service,
             BubbleCallbacks(
                 onTap = {
-                    if (quickMenuView != null) {
+                    if (quickMenuView != null && !quickMenuRemoving) {
                         dismissQuickMenu()
                     } else if (currentPhase == OverlayPhase.ERROR) {
                         setPhase(OverlayPhase.IDLE)
@@ -110,8 +140,13 @@ class FloatingBubbleOverlay(
                 onDragEnd = ::onBubbleDragEnd,
             ),
         )
-        view.alpha = SwaralipiConfig.overlayOpacity(service)
+        val targetAlpha = SwaralipiConfig.overlayOpacity(service)
+        val reduceMotion = KeyboardMotion.reduceMotionEnabled(service)
+        view.alpha = if (reduceMotion) targetAlpha else 0f
+        view.scaleX = if (reduceMotion) 1f else 0.85f
+        view.scaleY = if (reduceMotion) 1f else 0.85f
         view.configureGeometry(bubbleSizePx, isRightAnchored = isRightAnchored())
+        view.setPinnedVisualWidth(bubbleSizePx.toFloat(), isRightAnchored = isRightAnchored())
 
         val typesToTry = buildOverlayTypeOrder()
         for (overlayType in typesToTry) {
@@ -132,6 +167,16 @@ class FloatingBubbleOverlay(
                 wm.addView(view, params)
                 bubbleView = view
                 bubbleParams = params
+                hidingBubble = false
+                if (!reduceMotion) {
+                    view.animate()
+                        .alpha(targetAlpha)
+                        .scaleX(1f)
+                        .scaleY(1f)
+                        .setDuration(KeyboardMotion.PILL_ENTER_MS.toLong())
+                        .setInterpolator(KeyboardMotion.VIEW_EASE_ENTER)
+                        .start()
+                }
                 Log.i(TAG, "show: addView succeeded type=$overlayType pos=($anchorX,$anchorY)")
                 return true
             } catch (t: Throwable) {
@@ -149,6 +194,47 @@ class FloatingBubbleOverlay(
         dismissQuickMenu()
         hideSnoozeTarget()
         val v = bubbleView ?: return
+        if (hidingBubble) return
+        if (KeyboardMotion.reduceMotionEnabled(service)) {
+            hideImmediate()
+            return
+        }
+        hidingBubble = true
+        v.animate().cancel()
+        var removed = false
+        val finishRemove = {
+            if (!removed && hidingBubble && bubbleView === v) {
+                removed = true
+                hidingBubble = false
+                try {
+                    windowManager?.removeView(v)
+                } catch (t: Throwable) {
+                    Log.w(TAG, "removeView failed", t)
+                }
+                bubbleView = null
+                bubbleParams = null
+            }
+        }
+        v.animate()
+            .alpha(0f)
+            .scaleX(0.85f)
+            .scaleY(0.85f)
+            .setDuration(KeyboardMotion.PILL_EXIT_MS.toLong())
+            .setInterpolator(KeyboardMotion.VIEW_EASE_EXIT)
+            .withEndAction { finishRemove() }
+            .start()
+    }
+
+    /** Immediate teardown without exit animation (service destroy / reduced motion). */
+    fun hideImmediate() {
+        widthAnimator?.cancel()
+        widthAnimator = null
+        currentPhase = OverlayPhase.IDLE
+        hidingBubble = false
+        dismissQuickMenuImmediate()
+        hideSnoozeTargetImmediate()
+        val v = bubbleView ?: return
+        v.animate().cancel()
         try {
             windowManager?.removeView(v)
         } catch (t: Throwable) {
@@ -168,12 +254,12 @@ class FloatingBubbleOverlay(
 
         val targetW = when (phase) {
             OverlayPhase.IDLE -> bubbleSizePx
-            OverlayPhase.RECORDING -> dp(242)
+            OverlayPhase.RECORDING -> dp(RECORDING_PILL_DP)
             OverlayPhase.TRANSCRIBING,
             OverlayPhase.POLISHING,
             OverlayPhase.DONE,
             OverlayPhase.ERROR,
-            -> dp(212)
+            -> dp(STATUS_PILL_DP)
         }
         animateOverlayWidth(targetW, rightEdge)
     }
@@ -186,39 +272,129 @@ class FloatingBubbleOverlay(
         bubbleView?.setElapsedSecs(secs)
     }
 
+    /** Applies latest opacity & size settings live to an already-visible bubble. */
+    fun applyAppearance() {
+        val v = bubbleView ?: return
+        if (hidingBubble) return
+        val newOpacity = SwaralipiConfig.overlayOpacity(service)
+        if (abs(v.alpha - newOpacity) > 0.005f) {
+            v.alpha = newOpacity
+        }
+        val newSizePx = SwaralipiConfig.overlaySize(service).dp(service)
+        if (newSizePx != bubbleSizePx && currentPhase == OverlayPhase.IDLE) {
+            val screenW = service.resources.displayMetrics.widthPixels
+            val screenH = service.resources.displayMetrics.heightPixels
+            bubbleSizePx = newSizePx
+            anchorX = anchorX.coerceIn(0, (screenW - bubbleSizePx).coerceAtLeast(0))
+            anchorY = anchorY.coerceIn(0, (screenH - bubbleSizePx).coerceAtLeast(0))
+            val rightEdge = isRightAnchored()
+            v.configureGeometry(bubbleSizePx, isRightAnchored = rightEdge)
+            v.setPinnedVisualWidth(bubbleSizePx.toFloat(), isRightAnchored = rightEdge)
+            val p = bubbleParams
+            val wm = windowManager
+            if (p != null && wm != null) {
+                p.width = bubbleSizePx
+                p.height = bubbleSizePx
+                p.x = anchorX
+                p.y = anchorY
+                try {
+                    wm.updateViewLayout(v, p)
+                } catch (t: Throwable) {
+                    Log.w(TAG, "applyAppearance updateViewLayout failed", t)
+                }
+            }
+            v.invalidate()
+        }
+    }
+
     private fun isRightAnchored(): Boolean {
         val screenW = service.resources.displayMetrics.widthPixels
         return (anchorX + bubbleSizePx / 2) > (screenW / 2)
     }
 
+    /**
+     * Animates pill expansion/collapse purely inside `BubbleView` (GPU Canvas draw)
+     * with ZERO `wm.updateViewLayout()` calls inside the frame loop:
+     * - Before expanding: resize WM container ONCE to `max(curWinW, targetW)`.
+     * - During animation: ONLY update `visualWidthPx` pinned strictly to the anchor edge.
+     * - After collapsing (`doOnEnd`): shrink WM container ONCE back to `targetW`
+     *   so idle state leaves zero dead touch area over other apps.
+     */
     private fun animateOverlayWidth(targetW: Int, rightAnchored: Boolean) {
         val wm = windowManager ?: return
         val v = bubbleView ?: return
         val p = bubbleParams ?: return
-        val startW = if (p.width > 0) p.width else bubbleSizePx
-        if (startW == targetW) {
-            val fixedX = computeAnchoredX(targetW, rightAnchored)
-            if (p.x != fixedX) {
-                p.x = fixedX
-                try { wm.updateViewLayout(v, p) } catch (_: Throwable) {}
+        widthAnimator?.cancel()
+        widthAnimator = null
+
+        val curWinW = if (p.width > 0) p.width else bubbleSizePx
+        val startVisualW = v.currentVisualWidth().coerceAtLeast(bubbleSizePx.toFloat())
+        val requiredWinW = maxOf(curWinW, targetW)
+
+        // Resize WM container ONCE prior to animation only if we need more space.
+        if (requiredWinW != curWinW) {
+            v.setPinnedVisualWidth(startVisualW, rightAnchored)
+            p.width = requiredWinW
+            p.height = bubbleSizePx
+            p.x = computeAnchoredX(requiredWinW, rightAnchored)
+            p.y = anchorY
+            try {
+                wm.updateViewLayout(v, p)
+            } catch (t: Throwable) {
+                Log.w(TAG, "expand updateViewLayout failed", t)
             }
-            return
         }
 
-        widthAnimator?.cancel()
-        widthAnimator = ValueAnimator.ofInt(startW, targetW).apply {
-            duration = 230L
-            interpolator = DecelerateInterpolator()
-            addUpdateListener { anim ->
-                val curW = anim.animatedValue as Int
-                p.width = curW
+        val shrinkWindowOnEnd = {
+            if (bubbleView === v && bubbleParams === p && p.width != targetW) {
+                p.width = targetW
                 p.height = bubbleSizePx
-                p.x = computeAnchoredX(curW, rightAnchored)
+                p.x = computeAnchoredX(targetW, rightAnchored)
                 p.y = anchorY
                 try {
                     wm.updateViewLayout(v, p)
-                } catch (_: Throwable) {}
+                } catch (t: Throwable) {
+                    Log.w(TAG, "collapse updateViewLayout failed", t)
+                }
             }
+            v.setPinnedVisualWidth(targetW.toFloat(), rightAnchored)
+        }
+
+        if (KeyboardMotion.reduceMotionEnabled(service) || abs(startVisualW - targetW.toFloat()) < 1f) {
+            shrinkWindowOnEnd()
+            return
+        }
+
+        val expanding = targetW.toFloat() > startVisualW
+        var cancelled = false
+        widthAnimator = ValueAnimator.ofFloat(startVisualW, targetW.toFloat()).apply {
+            duration = if (expanding) {
+                KeyboardMotion.PILL_ENTER_MS.toLong()
+            } else {
+                KeyboardMotion.PILL_EXIT_MS.toLong()
+            }
+            interpolator = if (expanding) {
+                KeyboardMotion.VIEW_EASE_ENTER
+            } else {
+                KeyboardMotion.VIEW_EASE_EXIT
+            }
+            addUpdateListener { anim ->
+                v.setPinnedVisualWidth(anim.animatedValue as Float, rightAnchored)
+            }
+            addListener(object : AnimatorListenerAdapter() {
+                override fun onAnimationCancel(animation: Animator) {
+                    cancelled = true
+                }
+
+                override fun onAnimationEnd(animation: Animator) {
+                    if (!cancelled) {
+                        shrinkWindowOnEnd()
+                    }
+                    if (widthAnimator === animation) {
+                        widthAnimator = null
+                    }
+                }
+            })
             start()
         }
     }
@@ -249,10 +425,11 @@ class FloatingBubbleOverlay(
     }
 
     private fun toggleQuickMenu() {
-        if (quickMenuView != null) {
+        if (quickMenuView != null && !quickMenuRemoving) {
             dismissQuickMenu()
             return
         }
+        dismissQuickMenuImmediate()
         val wm = windowManager
             ?: (service.getSystemService(Context.WINDOW_SERVICE) as? WindowManager)
             ?: return
@@ -261,16 +438,25 @@ class FloatingBubbleOverlay(
         val screenH = service.resources.displayMetrics.heightPixels
         val menuW = dp(232)
         val menuH = dp(270)
-        val posX = if (anchorX > screenW / 2) {
+        val alignRight = anchorX > screenW / 2
+        val showAbove = anchorY > screenH / 2
+        val posX = if (alignRight) {
             (anchorX - menuW + bubbleSizePx).coerceAtLeast(dp(12))
         } else {
             anchorX.coerceIn(dp(12), (screenW - menuW - dp(12)).coerceAtLeast(dp(12)))
         }
-        val posY = if (anchorY > screenH / 2) {
+        val posY = if (showAbove) {
             (anchorY - menuH - dp(8)).coerceAtLeast(dp(24))
         } else {
             (anchorY + bubbleSizePx + dp(8)).coerceAtMost((screenH - menuH - dp(24)).coerceAtLeast(dp(24)))
         }
+
+        val reduceMotion = KeyboardMotion.reduceMotionEnabled(service)
+        menu.alpha = if (reduceMotion) 1f else 0f
+        menu.scaleX = if (reduceMotion) 1f else 0.94f
+        menu.scaleY = if (reduceMotion) 1f else 0.94f
+        menu.pivotX = if (alignRight) menuW.toFloat() else 0f
+        menu.pivotY = if (showAbove) menuH.toFloat() else 0f
 
         for (overlayType in buildOverlayTypeOrder()) {
             val params = WindowManager.LayoutParams(
@@ -287,6 +473,16 @@ class FloatingBubbleOverlay(
             try {
                 wm.addView(menu, params)
                 quickMenuView = menu
+                quickMenuRemoving = false
+                if (!reduceMotion) {
+                    menu.animate()
+                        .alpha(1f)
+                        .scaleX(1f)
+                        .scaleY(1f)
+                        .setDuration(KeyboardMotion.POPUP_ENTER_MS.toLong())
+                        .setInterpolator(KeyboardMotion.VIEW_EASE_ENTER)
+                        .start()
+                }
                 return
             } catch (t: Throwable) {
                 Log.w(TAG, "quick menu addView failed for type=$overlayType", t)
@@ -296,6 +492,38 @@ class FloatingBubbleOverlay(
 
     private fun dismissQuickMenu() {
         val v = quickMenuView ?: return
+        if (quickMenuRemoving) return
+        if (KeyboardMotion.reduceMotionEnabled(service)) {
+            dismissQuickMenuImmediate()
+            return
+        }
+        quickMenuRemoving = true
+        v.animate().cancel()
+        var removed = false
+        v.animate()
+            .alpha(0f)
+            .scaleX(0.96f)
+            .scaleY(0.96f)
+            .setDuration(KeyboardMotion.POPUP_EXIT_MS.toLong())
+            .setInterpolator(KeyboardMotion.VIEW_EASE_EXIT)
+            .withEndAction {
+                if (!removed && quickMenuRemoving && quickMenuView === v) {
+                    removed = true
+                    quickMenuRemoving = false
+                    try {
+                        (windowManager ?: service.getSystemService(Context.WINDOW_SERVICE) as WindowManager)
+                            .removeView(v)
+                    } catch (_: Throwable) {}
+                    quickMenuView = null
+                }
+            }
+            .start()
+    }
+
+    private fun dismissQuickMenuImmediate() {
+        val v = quickMenuView ?: return
+        quickMenuRemoving = false
+        v.animate().cancel()
         try {
             (windowManager ?: service.getSystemService(Context.WINDOW_SERVICE) as WindowManager)
                 .removeView(v)
@@ -304,54 +532,53 @@ class FloatingBubbleOverlay(
     }
 
     private fun buildQuickMenuView(): View {
-        val container = android.widget.LinearLayout(service).apply {
-            orientation = android.widget.LinearLayout.VERTICAL
+        val container = LinearLayout(service).apply {
+            orientation = LinearLayout.VERTICAL
             val pad = dp(12)
             setPadding(pad, pad, pad, pad)
-            background = android.graphics.drawable.GradientDrawable().apply {
-                setColor(Color.parseColor("#F2171A21"))
+            background = GradientDrawable().apply {
+                setColor(Color.parseColor("#F5171A21"))
                 cornerRadius = dp(18).toFloat()
-                setStroke(dp(1), Color.parseColor("#6600C8FF"))
+                setStroke(dp(1), Color.parseColor("#5500C8FF"))
             }
             elevation = dp(10).toFloat()
         }
 
-        fun addChipRow(label: String, value: String, onClick: () -> Unit) {
-            val row = android.widget.LinearLayout(service).apply {
-                orientation = android.widget.LinearLayout.HORIZONTAL
+        fun addChipRow(label: String, initialValue: String, onClick: () -> String) {
+            val row = LinearLayout(service).apply {
+                orientation = LinearLayout.HORIZONTAL
                 gravity = Gravity.CENTER_VERTICAL
-                val lp = android.widget.LinearLayout.LayoutParams(
-                    android.widget.LinearLayout.LayoutParams.MATCH_PARENT,
-                    android.widget.LinearLayout.LayoutParams.WRAP_CONTENT,
+                val lp = LinearLayout.LayoutParams(
+                    LinearLayout.LayoutParams.MATCH_PARENT,
+                    LinearLayout.LayoutParams.WRAP_CONTENT,
                 )
                 lp.bottomMargin = dp(6)
                 layoutParams = lp
                 setPadding(dp(10), dp(8), dp(10), dp(8))
-                background = android.graphics.drawable.GradientDrawable().apply {
+                background = GradientDrawable().apply {
                     setColor(Color.parseColor("#FF232732"))
                     cornerRadius = dp(10).toFloat()
                 }
-                setOnClickListener {
-                    onClick()
-                    dismissQuickMenu()
-                    toggleQuickMenu()
-                }
             }
-            val titleTv = android.widget.TextView(service).apply {
+            val titleTv = TextView(service).apply {
                 text = label
                 textSize = 11f
                 setTextColor(Color.parseColor("#FF9DA7B8"))
-                layoutParams = android.widget.LinearLayout.LayoutParams(
+                layoutParams = LinearLayout.LayoutParams(
                     0,
-                    android.widget.LinearLayout.LayoutParams.WRAP_CONTENT,
+                    LinearLayout.LayoutParams.WRAP_CONTENT,
                     1f,
                 )
             }
-            val valTv = android.widget.TextView(service).apply {
-                text = value
+            val valTv = TextView(service).apply {
+                text = initialValue
                 textSize = 12f
-                setTypeface(null, android.graphics.Typeface.BOLD)
+                setTypeface(null, Typeface.BOLD)
                 setTextColor(Color.parseColor("#FF00D8FF"))
+            }
+            // Update chip value in-place so the menu never flickers/rebuilds.
+            row.setOnClickListener {
+                valTv.text = onClick()
             }
             row.addView(titleTv)
             row.addView(valTv)
@@ -359,60 +586,68 @@ class FloatingBubbleOverlay(
         }
 
         val modes = try { SwaralipiBridge.fetchContextModes() } catch (_: Throwable) { emptyList() }
-        val activeModeId = SwaralipiConfig.activeContextModeId(service)
+        var activeModeId = SwaralipiConfig.activeContextModeId(service)
         val activeModeName = modes.find { it.id == activeModeId }?.name ?: "Default"
         addChipRow("Mode", "${activeModeName.take(15)} ▾") {
             if (modes.isNotEmpty()) {
                 val idx = modes.indexOfFirst { it.id == activeModeId }
                 val next = modes[(idx + 1) % modes.size]
+                activeModeId = next.id
                 SwaralipiConfig.setActiveContextModeId(service, next.id)
                 showToast("Mode: ${next.name}")
+                "${next.name.take(15)} ▾"
+            } else {
+                "${activeModeName.take(15)} ▾"
             }
         }
 
         val langs = listOf("bn-IN" to "বাংলা", "bn-IN-tech" to "Banglish Tech", "en" to "English", "auto" to "Auto")
-        val curLang = SwaralipiConfig.language(service)
+        var curLang = SwaralipiConfig.language(service)
         val curLangLabel = langs.find { it.first == curLang }?.second ?: curLang
         addChipRow("Language", "$curLangLabel ▾") {
             val idx = langs.indexOfFirst { it.first == curLang }
             val next = langs[(idx + 1) % langs.size]
+            curLang = next.first
             SwaralipiConfig.setLanguage(service, next.first)
             showToast("Language: ${next.second}")
+            "${next.second} ▾"
         }
 
         val engines = listOf("tinyasr" to "Offline", "tinyasr_hybrid" to "Hybrid", "cloud" to "Cloud")
-        val curEngine = SwaralipiConfig.sttProvider(service)
+        var curEngine = SwaralipiConfig.sttProvider(service)
         val curEngineLabel = engines.find { it.first == curEngine }?.second ?: curEngine
         addChipRow("Engine", "$curEngineLabel ▾") {
             val idx = engines.indexOfFirst { it.first == curEngine }
             val next = engines[(idx + 1) % engines.size]
+            curEngine = next.first
             SwaralipiConfig.setSttProvider(service, next.first)
             showToast("Engine: ${next.second}")
+            "${next.second} ▾"
         }
 
-        val actions = android.widget.LinearLayout(service).apply {
-            orientation = android.widget.LinearLayout.HORIZONTAL
+        val actions = LinearLayout(service).apply {
+            orientation = LinearLayout.HORIZONTAL
             gravity = Gravity.CENTER_VERTICAL
-            layoutParams = android.widget.LinearLayout.LayoutParams(
-                android.widget.LinearLayout.LayoutParams.MATCH_PARENT,
-                android.widget.LinearLayout.LayoutParams.WRAP_CONTENT,
+            layoutParams = LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT,
+                LinearLayout.LayoutParams.WRAP_CONTENT,
             ).apply { topMargin = dp(2) }
         }
-        fun actionBtn(text: String, bg: String, fg: String, onClick: () -> Unit): android.widget.TextView =
-            android.widget.TextView(service).apply {
+        fun actionBtn(text: String, bg: String, fg: String, onClick: () -> Unit): TextView =
+            TextView(service).apply {
                 this.text = text
                 textSize = 11f
                 gravity = Gravity.CENTER
-                setTypeface(null, android.graphics.Typeface.BOLD)
+                setTypeface(null, Typeface.BOLD)
                 setTextColor(Color.parseColor(fg))
                 setPadding(dp(6), dp(8), dp(6), dp(8))
-                background = android.graphics.drawable.GradientDrawable().apply {
+                background = GradientDrawable().apply {
                     setColor(Color.parseColor(bg))
                     cornerRadius = dp(9).toFloat()
                 }
-                layoutParams = android.widget.LinearLayout.LayoutParams(
+                layoutParams = LinearLayout.LayoutParams(
                     0,
-                    android.widget.LinearLayout.LayoutParams.WRAP_CONTENT,
+                    LinearLayout.LayoutParams.WRAP_CONTENT,
                     1f,
                 ).apply { marginEnd = dp(4) }
                 setOnClickListener {
@@ -434,7 +669,27 @@ class FloatingBubbleOverlay(
     }
 
     private fun showSnoozeTarget() {
-        if (snoozeTargetView != null) return
+        val existing = snoozeTargetView
+        if (existing != null) {
+            if (snoozeRemoving) {
+                snoozeRemoving = false
+                existing.animate().cancel()
+                if (KeyboardMotion.reduceMotionEnabled(service)) {
+                    existing.alpha = 1f
+                    existing.scaleX = 1f
+                    existing.scaleY = 1f
+                } else {
+                    existing.animate()
+                        .alpha(1f)
+                        .scaleX(1f)
+                        .scaleY(1f)
+                        .setDuration(KeyboardMotion.POPUP_ENTER_MS.toLong())
+                        .setInterpolator(KeyboardMotion.VIEW_EASE_ENTER)
+                        .start()
+                }
+            }
+            return
+        }
         val wm = windowManager
             ?: (service.getSystemService(Context.WINDOW_SERVICE) as? WindowManager)
             ?: return
@@ -443,6 +698,7 @@ class FloatingBubbleOverlay(
         val screenH = service.resources.displayMetrics.heightPixels
         snoozeCenterX = screenW / 2
         snoozeCenterY = screenH - dp(96) - size / 2
+        val reduceMotion = KeyboardMotion.reduceMotionEnabled(service)
         for (overlayType in buildOverlayTypeOrder()) {
             val params = WindowManager.LayoutParams(
                 size,
@@ -458,9 +714,23 @@ class FloatingBubbleOverlay(
                 y = snoozeCenterY - size / 2
             }
             try {
-                val view = SnoozeTargetView(service)
+                val view = SnoozeTargetView(service).apply {
+                    alpha = if (reduceMotion) 1f else 0f
+                    scaleX = if (reduceMotion) 1f else 0.80f
+                    scaleY = if (reduceMotion) 1f else 0.80f
+                }
                 wm.addView(view, params)
                 snoozeTargetView = view
+                snoozeRemoving = false
+                if (!reduceMotion) {
+                    view.animate()
+                        .alpha(1f)
+                        .scaleX(1f)
+                        .scaleY(1f)
+                        .setDuration(KeyboardMotion.POPUP_ENTER_MS.toLong())
+                        .setInterpolator(KeyboardMotion.VIEW_EASE_ENTER)
+                        .start()
+                }
                 return
             } catch (t: Throwable) {
                 Log.w(TAG, "snooze target addView failed for type=$overlayType", t)
@@ -502,6 +772,40 @@ class FloatingBubbleOverlay(
 
     private fun hideSnoozeTarget() {
         val v = snoozeTargetView ?: return
+        if (snoozeRemoving) return
+        if (KeyboardMotion.reduceMotionEnabled(service)) {
+            hideSnoozeTargetImmediate()
+            return
+        }
+        snoozeRemoving = true
+        v.animate().cancel()
+        var removed = false
+        v.animate()
+            .alpha(0f)
+            .scaleX(0.80f)
+            .scaleY(0.80f)
+            .setDuration(KeyboardMotion.POPUP_EXIT_MS.toLong())
+            .setInterpolator(KeyboardMotion.VIEW_EASE_EXIT)
+            .withEndAction {
+                if (!removed && snoozeRemoving && snoozeTargetView === v) {
+                    removed = true
+                    snoozeRemoving = false
+                    try {
+                        (windowManager ?: service.getSystemService(Context.WINDOW_SERVICE) as WindowManager)
+                            .removeView(v)
+                    } catch (t: Throwable) {
+                        Log.w(TAG, "snooze target removeView failed", t)
+                    }
+                    snoozeTargetView = null
+                }
+            }
+            .start()
+    }
+
+    private fun hideSnoozeTargetImmediate() {
+        val v = snoozeTargetView ?: return
+        snoozeRemoving = false
+        v.animate().cancel()
         try {
             (windowManager ?: service.getSystemService(Context.WINDOW_SERVICE) as WindowManager)
                 .removeView(v)
@@ -563,6 +867,8 @@ class FloatingBubbleOverlay(
         private const val BUBBLE_X = "x"
         private const val BUBBLE_Y = "y"
         private const val BUBBLE_SIZE_DP = 56
+        private const val RECORDING_PILL_DP = 145
+        private const val STATUS_PILL_DP = 136
         private const val SNOOZE_TARGET_DP = 68
     }
 }
@@ -584,15 +890,21 @@ private class BubbleView(context: Context, private val cb: BubbleCallbacks) : Vi
     private val bgPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
         color = COLOR_DARK_SURFACE
         style = Paint.Style.FILL
-        setShadowLayer(dpf(4f), 0f, dpf(2f), Color.argb(135, 0, 0, 0))
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+            setShadowLayer(dpf(3.5f), 0f, dpf(1.5f), Color.argb(125, 0, 0, 0))
+        }
+    }
+    private val fallbackShadowPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+        color = Color.argb(48, 0, 0, 0)
+        style = Paint.Style.FILL
     }
     private val borderPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
         style = Paint.Style.STROKE
-        strokeWidth = dpf(2.2f)
+        strokeWidth = dpf(1.25f)
     }
     private val arcPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
         style = Paint.Style.STROKE
-        strokeWidth = dpf(2.6f)
+        strokeWidth = dpf(2.2f)
         strokeCap = Paint.Cap.ROUND
     }
     private val wavePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
@@ -602,19 +914,24 @@ private class BubbleView(context: Context, private val cb: BubbleCallbacks) : Vi
     }
     private val timerPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
         color = Color.parseColor("#E6F4FF")
-        textSize = dpf(10f)
+        textSize = dpf(9.5f)
         isFakeBoldText = true
         textAlign = Paint.Align.CENTER
     }
     private val statusPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
         color = Color.WHITE
-        textSize = dpf(12f)
+        textSize = dpf(10.5f)
         isFakeBoldText = true
         textAlign = Paint.Align.CENTER
     }
     private val cancelBgPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-        color = Color.parseColor("#FF3B2630")
+        color = Color.parseColor("#FF4A2128")
         style = Paint.Style.FILL
+    }
+    private val cancelRingPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+        color = Color.parseColor("#66FF9BA6")
+        style = Paint.Style.STROKE
+        strokeWidth = dpf(1.0f)
     }
     private val cancelStrokePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
         color = Color.parseColor("#FFFF9BA6")
@@ -631,6 +948,7 @@ private class BubbleView(context: Context, private val cb: BubbleCallbacks) : Vi
     private val birdPaint = Paint(Paint.ANTI_ALIAS_FLAG or Paint.FILTER_BITMAP_FLAG)
 
     private val pillRect = RectF()
+    private val shadowRect = RectF()
     private val birdDst = RectF()
     private val arcRect = RectF()
     private val cancelRect = RectF()
@@ -642,7 +960,10 @@ private class BubbleView(context: Context, private val cb: BubbleCallbacks) : Vi
     private var amplitude = 0f
     private var animPhase = 0f
     private var animator: ValueAnimator? = null
-    private var bubbleSizePx = dpf(54f).toInt()
+    private var morphAnimator: ValueAnimator? = null
+    private var cancelMorph = 0f
+    private var bubbleSizePx = dpf(56f).toInt()
+    private var visualWidthPx = dpf(56f)
     private var rightAnchored = false
 
     private var params: WindowManager.LayoutParams? = null
@@ -674,10 +995,6 @@ private class BubbleView(context: Context, private val cb: BubbleCallbacks) : Vi
         }
     })
 
-    init {
-        setLayerType(LAYER_TYPE_SOFTWARE, null)
-    }
-
     fun bind(p: WindowManager.LayoutParams, w: WindowManager) {
         params = p
         wm = w
@@ -686,6 +1003,17 @@ private class BubbleView(context: Context, private val cb: BubbleCallbacks) : Vi
     fun configureGeometry(sizePx: Int, isRightAnchored: Boolean) {
         bubbleSizePx = sizePx
         rightAnchored = isRightAnchored
+        if (visualWidthPx < sizePx.toFloat()) {
+            visualWidthPx = sizePx.toFloat()
+        }
+        invalidate()
+    }
+
+    fun currentVisualWidth(): Float = visualWidthPx
+
+    fun setPinnedVisualWidth(widthPx: Float, isRightAnchored: Boolean) {
+        rightAnchored = isRightAnchored
+        visualWidthPx = widthPx.coerceAtLeast(bubbleSizePx.toFloat())
         invalidate()
     }
 
@@ -705,8 +1033,29 @@ private class BubbleView(context: Context, private val cb: BubbleCallbacks) : Vi
                 amplitude = 0f
                 elapsedSecs = 0L
             }
+            animateCancelMorph(if (newPhase == OverlayPhase.RECORDING) 1f else 0f)
             updateAnimator()
             invalidate()
+        }
+    }
+
+    private fun animateCancelMorph(target: Float) {
+        morphAnimator?.cancel()
+        morphAnimator = null
+        if (KeyboardMotion.reduceMotionEnabled(context) || abs(cancelMorph - target) < 0.01f) {
+            cancelMorph = target
+            invalidate()
+            return
+        }
+        val toCancel = target > cancelMorph
+        morphAnimator = ValueAnimator.ofFloat(cancelMorph, target).apply {
+            duration = if (toCancel) 170L else 120L
+            interpolator = if (toCancel) KeyboardMotion.VIEW_EASE_ENTER else KeyboardMotion.VIEW_EASE_EXIT
+            addUpdateListener { anim ->
+                cancelMorph = anim.animatedValue as Float
+                invalidate()
+            }
+            start()
         }
     }
 
@@ -749,15 +1098,33 @@ private class BubbleView(context: Context, private val cb: BubbleCallbacks) : Vi
         }
     }
 
-    override fun onDraw(canvas: Canvas) {
-        val pad = dpf(4f)
-        val w = width.toFloat()
-        val h = height.toFloat()
-        if (w <= pad * 2 || h <= pad * 2) return
+    override fun onDetachedFromWindow() {
+        animator?.cancel()
+        animator = null
+        morphAnimator?.cancel()
+        morphAnimator = null
+        super.onDetachedFromWindow()
+    }
 
-        pillRect.set(pad, pad, w - pad, h - pad)
+    override fun onDraw(canvas: Canvas) {
+        val pad = dpf(3.5f)
+        val viewW = width.toFloat()
+        val viewH = height.toFloat()
+        if (viewW <= pad * 2 || viewH <= pad * 2) return
+
+        // Pin pill strictly to the anchor edge so expansion/collapse ONLY moves inward.
+        val drawW = visualWidthPx.coerceIn(bubbleSizePx.toFloat(), viewW)
+        val leftEdge = if (rightAnchored) viewW - drawW else 0f
+        val rightEdge = if (rightAnchored) viewW else drawW
+        pillRect.set(leftEdge + pad, pad, rightEdge - pad, viewH - pad)
         val corner = pillRect.height() / 2f
         val cy = pillRect.centerY()
+
+        // Lightweight fallback drop shadow for API < 28 (zero software layer!)
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.P) {
+            shadowRect.set(pillRect.left, pillRect.top + dpf(1.5f), pillRect.right, pillRect.bottom + dpf(1.5f))
+            canvas.drawRoundRect(shadowRect, corner, corner, fallbackShadowPaint)
+        }
 
         // Background fill
         bgPaint.color = when (phase) {
@@ -770,7 +1137,7 @@ private class BubbleView(context: Context, private val cb: BubbleCallbacks) : Vi
         }
         canvas.drawRoundRect(pillRect, corner, corner, bgPaint)
 
-        // Outer border: Swaralipi logo gradient colors!
+        // Outer border: Swaralipi logo gradient, 50% thinner (1.25dp idle / 1.0dp expanded)
         borderPaint.shader = when (phase) {
             OverlayPhase.DONE -> null
             OverlayPhase.ERROR -> null
@@ -783,33 +1150,52 @@ private class BubbleView(context: Context, private val cb: BubbleCallbacks) : Vi
         }
         if (phase == OverlayPhase.DONE) borderPaint.color = COLOR_AQUA
         if (phase == OverlayPhase.ERROR) borderPaint.color = COLOR_ERROR_RING
-        borderPaint.strokeWidth = dpf(if (phase == OverlayPhase.IDLE) 2.5f else 2.0f)
+        borderPaint.strokeWidth = dpf(if (phase == OverlayPhase.IDLE) 1.25f else 1.0f)
         canvas.drawRoundRect(pillRect, corner, corner, borderPaint)
         borderPaint.shader = null
 
-        val expanded = w > bubbleSizePx * 1.25f
-        val logoCenterX = if (!expanded) {
-            pillRect.centerX()
-        } else if (rightAnchored) {
-            pillRect.right - corner
-        } else {
-            pillRect.left + corner
-        }
+        val expandedFraction = ((drawW - bubbleSizePx) / (bubbleSizePx * 0.45f)).coerceIn(0f, 1f)
+        val anchoredIconX = if (rightAnchored) pillRect.right - corner else pillRect.left + corner
+        val logoCenterX = pillRect.centerX() + (anchoredIconX - pillRect.centerX()) * expandedFraction
 
-        // Draw Swaralipi logo icon
+        // 1. Swaralipi logo (cross-fades & scales down smoothly when morphing to Cancel X)
         val bmp = birdBitmap
-        if (bmp != null && bmp.width > 0 && bmp.height > 0) {
-            val maxSide = pillRect.height() * 0.60f
+        if (bmp != null && bmp.width > 0 && bmp.height > 0 && cancelMorph < 0.99f) {
+            val logoFade = (1f - cancelMorph).coerceIn(0f, 1f)
+            val logoSizeFactor = 1f - cancelMorph * 0.45f
+            val maxSide = pillRect.height() * 0.60f * logoSizeFactor
             val scale = maxSide / maxOf(bmp.width, bmp.height)
             val hw = bmp.width * scale / 2f
             val hh = bmp.height * scale / 2f
+            birdPaint.alpha = (logoFade * 255f).toInt().coerceIn(0, 255)
             birdDst.set(logoCenterX - hw, cy - hh, logoCenterX + hw, cy + hh)
             canvas.drawBitmap(bmp, null, birdDst, birdPaint)
+            birdPaint.alpha = 255
+        }
+
+        // 2. Morphed Cancel '✕' button inside the SAME pinned logo slot during RECORDING
+        if (cancelMorph > 0.01f) {
+            val badgeR = pillRect.height() * 0.34f * (0.7f + 0.3f * cancelMorph)
+            cancelBgPaint.alpha = (cancelMorph * 235f).toInt().coerceIn(0, 255)
+            cancelRingPaint.alpha = (cancelMorph * 130f).toInt().coerceIn(0, 255)
+            canvas.drawCircle(logoCenterX, cy, badgeR, cancelBgPaint)
+            canvas.drawCircle(logoCenterX, cy, badgeR, cancelRingPaint)
+
+            canvas.save()
+            canvas.translate(logoCenterX, cy)
+            canvas.rotate(-90f * (1f - cancelMorph))
+            val s = 0.6f + 0.4f * cancelMorph
+            canvas.scale(s, s)
+            val xr = dpf(5.2f)
+            cancelStrokePaint.alpha = (cancelMorph * 255f).toInt().coerceIn(0, 255)
+            canvas.drawLine(-xr, -xr, xr, xr, cancelStrokePaint)
+            canvas.drawLine(xr, -xr, -xr, xr, cancelStrokePaint)
+            canvas.restore()
         }
 
         // Processing spinning arc around logo
         if (phase == OverlayPhase.TRANSCRIBING || phase == OverlayPhase.POLISHING) {
-            val r = pillRect.height() * 0.40f
+            val r = pillRect.height() * 0.39f
             arcRect.set(logoCenterX - r, cy - r, logoCenterX + r, cy + r)
             arcPaint.color = if (phase == OverlayPhase.POLISHING) COLOR_ORANGE else COLOR_CYAN
             val deg = (animPhase / (2f * Math.PI.toFloat())) * 360f
@@ -817,60 +1203,52 @@ private class BubbleView(context: Context, private val cb: BubbleCallbacks) : Vi
         }
 
         cancelRect.setEmpty()
-        if (!expanded) return
+        if (drawW <= bubbleSizePx * 1.18f) return
 
-        // Expanded content area (inward from edge-pinned logo!)
-        val innerPad = dpf(6f)
+        // Expanded content area (strictly inward from the pinned icon slot)
+        val innerPad = dpf(7f)
         val contentLeft = if (rightAnchored) pillRect.left + innerPad else logoCenterX + corner * 0.72f
         val contentRight = if (rightAnchored) logoCenterX - corner * 0.72f else pillRect.right - innerPad
         if (contentRight <= contentLeft + dpf(24f)) return
 
+        // Set generous cancel hit target on the pinned logo/X slot while recording.
+        if (phase == OverlayPhase.RECORDING) {
+            val hitR = corner + dpf(4f)
+            cancelRect.set(logoCenterX - hitR, pillRect.top - dpf(2f), logoCenterX + hitR, pillRect.bottom + dpf(2f))
+        }
+
+        val contentAlpha = ((drawW - bubbleSizePx * 1.18f) / (bubbleSizePx * 0.55f)).coerceIn(0f, 1f)
+
         when (phase) {
             OverlayPhase.RECORDING -> {
-                val cancelBtnSize = dpf(28f)
-                val cancelCx = if (rightAnchored) {
-                    contentLeft + cancelBtnSize / 2f
-                } else {
-                    contentRight - cancelBtnSize / 2f
-                }
-                cancelRect.set(
-                    cancelCx - cancelBtnSize / 2f - dpf(4f),
-                    cy - cancelBtnSize / 2f - dpf(4f),
-                    cancelCx + cancelBtnSize / 2f + dpf(4f),
-                    cy + cancelBtnSize / 2f + dpf(4f),
-                )
-                canvas.drawCircle(cancelCx, cy, cancelBtnSize / 2f, cancelBgPaint)
-                val xr = dpf(5f)
-                canvas.drawLine(cancelCx - xr, cy - xr, cancelCx + xr, cy + xr, cancelStrokePaint)
-                canvas.drawLine(cancelCx + xr, cy - xr, cancelCx - xr, cy + xr, cancelStrokePaint)
-
-                // Timer text beside cancel button
+                // Compact timer (00:00) adjacent to pinned Cancel icon
                 val mins = elapsedSecs / 60L
                 val secs = elapsedSecs % 60L
                 val timerText = String.format("%02d:%02d", mins, secs)
-                val timerWidth = dpf(34f)
+                val timerWidth = dpf(29f)
                 val timerCx = if (rightAnchored) {
-                    cancelCx + cancelBtnSize / 2f + timerWidth / 2f + dpf(2f)
+                    contentRight - timerWidth / 2f
                 } else {
-                    cancelCx - cancelBtnSize / 2f - timerWidth / 2f - dpf(2f)
+                    contentLeft + timerWidth / 2f
                 }
+                timerPaint.alpha = (contentAlpha * 235f).toInt().coerceIn(0, 255)
                 val fm = timerPaint.fontMetrics
                 canvas.drawText(timerText, timerCx, cy - (fm.ascent + fm.descent) / 2f, timerPaint)
 
-                // Smooth thin audio-reactive wave (flat on silence, louder = taller!)
-                val waveLeft = if (rightAnchored) timerCx + timerWidth / 2f + dpf(4f) else contentLeft + dpf(2f)
-                val waveRight = if (rightAnchored) contentRight - dpf(2f) else timerCx - timerWidth / 2f - dpf(4f)
+                // Crisp 3-layer audio-reactive wave filling remaining compact pill span
+                val waveLeft = if (rightAnchored) contentLeft + dpf(2f) else timerCx + timerWidth / 2f + dpf(3f)
+                val waveRight = if (rightAnchored) timerCx - timerWidth / 2f - dpf(3f) else contentRight - dpf(2f)
                 val waveW = waveRight - waveLeft
-                if (waveW > dpf(16f)) {
-                    val perceptual = if (amplitude < 0.02f) 0f else amplitude.toDouble().pow(0.58).toFloat()
-                    val maxAmp = (pillRect.height() * 0.31f)
+                if (waveW > dpf(14f)) {
+                    val perceptual = if (amplitude < 0.02f) 0f else amplitude.toDouble().pow(0.56).toFloat()
+                    val maxAmp = (pillRect.height() * 0.30f)
                     val ampPx = (perceptual * maxAmp).coerceIn(0f, maxAmp)
                     val waveColors = intArrayOf(COLOR_ORANGE, COLOR_CYAN, COLOR_AQUA)
-                    val freqs = floatArrayOf(7.2f, 5.4f, 9.0f)
+                    val freqs = floatArrayOf(6.8f, 5.2f, 8.6f)
                     val speeds = floatArrayOf(1.0f, -1.25f, 1.45f)
                     val scales = floatArrayOf(1.0f, 0.72f, 0.52f)
-                    val widths = floatArrayOf(dpf(2.0f), dpf(1.6f), dpf(1.3f))
-                    val steps = 28
+                    val widths = floatArrayOf(dpf(1.9f), dpf(1.5f), dpf(1.2f))
+                    val steps = 24
 
                     for (layer in 0..2) {
                         wavePath.reset()
@@ -884,7 +1262,8 @@ private class BubbleView(context: Context, private val cb: BubbleCallbacks) : Vi
                         }
                         wavePaint.strokeWidth = widths[layer]
                         wavePaint.color = waveColors[layer]
-                        wavePaint.alpha = if (perceptual < 0.01f) 135 else (200 + layer * 15).coerceAtMost(255)
+                        val baseAlpha = if (perceptual < 0.01f) 130 else (200 + layer * 15).coerceAtMost(255)
+                        wavePaint.alpha = (baseAlpha * contentAlpha).toInt().coerceIn(0, 255)
                         canvas.drawPath(wavePath, wavePaint)
                     }
                 }
@@ -895,19 +1274,20 @@ private class BubbleView(context: Context, private val cb: BubbleCallbacks) : Vi
             OverlayPhase.ERROR,
             -> {
                 val textCx = (contentLeft + contentRight) / 2f
+                val maxTextW = (contentRight - contentLeft - dpf(4f)).coerceAtLeast(dpf(20f))
                 statusPaint.color = when (phase) {
                     OverlayPhase.DONE -> COLOR_AQUA
                     OverlayPhase.ERROR -> Color.parseColor("#FFFFA6B0")
                     OverlayPhase.POLISHING -> Color.parseColor("#FFFFB088")
                     else -> Color.parseColor("#FFE4F7FF")
                 }
+                statusPaint.alpha = (contentAlpha * 255f).toInt().coerceIn(0, 255)
+                var label = statusMessage.take(18)
+                while (label.length > 4 && statusPaint.measureText(label) > maxTextW) {
+                    label = label.dropLast(2) + "…"
+                }
                 val fm = statusPaint.fontMetrics
-                canvas.drawText(
-                    statusMessage.take(20),
-                    textCx,
-                    cy - (fm.ascent + fm.descent) / 2f,
-                    statusPaint,
-                )
+                canvas.drawText(label, textCx, cy - (fm.ascent + fm.descent) / 2f, statusPaint)
             }
             OverlayPhase.IDLE -> {}
         }
@@ -916,6 +1296,11 @@ private class BubbleView(context: Context, private val cb: BubbleCallbacks) : Vi
     override fun onTouchEvent(event: MotionEvent): Boolean {
         val p = params ?: return super.onTouchEvent(event)
         val w = wm ?: return super.onTouchEvent(event)
+
+        // Pass through touches outside the drawn pill during animated collapse.
+        if (event.actionMasked == MotionEvent.ACTION_DOWN && !pillRect.isEmpty && !pillRect.contains(event.x, event.y)) {
+            return false
+        }
 
         if (phase != OverlayPhase.IDLE) {
             gestures.onTouchEvent(event)
@@ -987,9 +1372,13 @@ private class BubbleView(context: Context, private val cb: BubbleCallbacks) : Vi
 
 private class SnoozeTargetView(context: Context) : View(context) {
     private var active = false
+    private var activeProgress = 0f
+    private var activeAnimator: ValueAnimator? = null
     private val bgPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
         style = Paint.Style.FILL
-        setShadowLayer(12f, 0f, 4f, Color.argb(120, 0, 0, 0))
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+            setShadowLayer(12f, 0f, 4f, Color.argb(120, 0, 0, 0))
+        }
     }
     private val ringPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
         style = Paint.Style.STROKE
@@ -998,28 +1387,45 @@ private class SnoozeTargetView(context: Context) : View(context) {
         style = Paint.Style.FILL
     }
 
-    init {
-        setLayerType(LAYER_TYPE_SOFTWARE, null)
-    }
-
     fun setActive(a: Boolean) {
         if (a == active) return
         active = a
-        invalidate()
+        activeAnimator?.cancel()
+        val target = if (a) 1f else 0f
+        if (KeyboardMotion.reduceMotionEnabled(context)) {
+            activeProgress = target
+            invalidate()
+            return
+        }
+        activeAnimator = ValueAnimator.ofFloat(activeProgress, target).apply {
+            duration = KeyboardMotion.MICRO_MS.toLong()
+            interpolator = KeyboardMotion.VIEW_EASE_STANDARD
+            addUpdateListener {
+                activeProgress = it.animatedValue as Float
+                invalidate()
+            }
+            start()
+        }
+    }
+
+    override fun onDetachedFromWindow() {
+        activeAnimator?.cancel()
+        activeAnimator = null
+        super.onDetachedFromWindow()
     }
 
     override fun onDraw(canvas: Canvas) {
         val cx = width / 2f
         val cy = height / 2f
-        val r = (width / 2f - 10f) * (if (active) 1f else 0.86f)
+        val r = (width / 2f - 10f) * (0.86f + 0.14f * activeProgress)
 
-        bgPaint.color = if (active) COLOR_ACTIVE else COLOR_IDLE
+        bgPaint.color = if (activeProgress > 0.5f) COLOR_ACTIVE else COLOR_IDLE
         canvas.drawCircle(cx, cy, r, bgPaint)
-        ringPaint.color = if (active) Color.WHITE else COLOR_ACTIVE
-        ringPaint.strokeWidth = if (active) 4f else 3f
+        ringPaint.color = if (activeProgress > 0.5f) Color.WHITE else COLOR_ACTIVE
+        ringPaint.strokeWidth = 3f + activeProgress
         canvas.drawCircle(cx, cy, r, ringPaint)
 
-        moonPaint.color = if (active) COLOR_ON_ACTIVE else COLOR_ACTIVE
+        moonPaint.color = if (activeProgress > 0.5f) COLOR_ON_ACTIVE else COLOR_ACTIVE
         val mr = r * 0.42f
         val moon = Path().apply {
             addCircle(cx, cy, mr, Path.Direction.CW)

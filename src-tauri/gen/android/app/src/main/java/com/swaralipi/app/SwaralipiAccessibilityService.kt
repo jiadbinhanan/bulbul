@@ -76,7 +76,7 @@ class SwaralipiAccessibilityService : AccessibilityService() {
         TextInjector.unbind()
         handler.removeCallbacks(hideRunnable)
         handler.removeCallbacks(delayedRecheckRunnable)
-        overlay?.hide()
+        overlay?.hideImmediate()
         overlay = null
         bubbleVisible = false
         dictationRunning = false
@@ -268,11 +268,16 @@ class SwaralipiAccessibilityService : AccessibilityService() {
                 if (!ok) {
                     Log.w(TAG, "reevaluateBubble: overlay show returned false")
                 }
+            } else {
+                overlay?.applyAppearance()
             }
         } else {
             if (bubbleVisible && !dictationRunning && overlay?.isQuickMenuOpen() != true) {
                 handler.removeCallbacks(hideRunnable)
-                handler.postDelayed(hideRunnable, HIDE_GRACE_MS)
+                // Hide instantly when leaving an input box — transient system/overlay/IME
+                // events are already filtered out in onAccessibilityEvent().
+                overlay?.hide()
+                bubbleVisible = false
             }
         }
     }
@@ -386,7 +391,10 @@ class SwaralipiAccessibilityService : AccessibilityService() {
 
         fun refreshBubbleState() {
             val svc = instance ?: return
-            svc.handler.post { svc.reevaluateBubble() }
+            svc.handler.post {
+                svc.reevaluateBubble()
+                svc.overlay?.applyAppearance()
+            }
         }
 
         fun updateOverlayPhase(phase: OverlayPhase, message: String? = null, elapsedSecs: Long = 0L) {
@@ -412,6 +420,6 @@ class SwaralipiAccessibilityService : AccessibilityService() {
             }
         }
 
-        private const val HIDE_GRACE_MS = 450L
+        private const val HIDE_GRACE_MS = 0L
     }
 }

@@ -114,6 +114,17 @@ class MainActivity : TauriActivity() {
         )
       }
     }
+
+    @JvmStatic
+    fun notifyContextModeChanged() {
+      val ctx = instance ?: return
+      ctx.runOnUiThread {
+        ctx.webView?.evaluateJavascript(
+          "window.dispatchEvent(new Event('swaralipi-context-mode-changed'));",
+          null,
+        )
+      }
+    }
   }
 
   private var configObserver: FileObserver? = null

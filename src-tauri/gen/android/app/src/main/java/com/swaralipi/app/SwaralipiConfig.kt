@@ -45,7 +45,16 @@ object SwaralipiConfig {
     /// config.json. Resolved by probing the likely candidates, then a
     /// shallow walk, falling back to filesDir.
     fun dataDir(context: Context): File {
-        cachedDir?.let { return it }
+        // Prefer Tauri's canonical app_data_dir (filesDir) whenever it holds config.json
+        // so we never stay pinned to a stale legacy config.json in dataDir.
+        val filesConfig = File(context.filesDir, CONFIG_FILE)
+        if (filesConfig.exists()) {
+            cachedDir = context.filesDir
+            return context.filesDir
+        }
+        cachedDir?.let { cached ->
+            if (File(cached, CONFIG_FILE).exists()) return cached
+        }
         val candidates = listOf(context.filesDir, context.dataDir, File(context.dataDir, "files"))
         for (c in candidates) {
             if (File(c, CONFIG_FILE).exists()) {
@@ -128,8 +137,10 @@ object SwaralipiConfig {
         }
     }
 
-    fun setActiveContextModeId(context: Context, id: Long) =
-        updateConfig(context) { it.put("active_context_mode_id", id) }
+    fun setActiveContextModeId(context: Context, id: Long) {
+        val resolved = SwaralipiBridge.safeSetActiveContextModeId(id)
+        updateConfig(context) { it.put("active_context_mode_id", resolved) }
+    }
 
     fun setLanguage(context: Context, lang: String) =
         updateConfig(context) { it.put("language", lang) }
@@ -169,8 +180,10 @@ object SwaralipiConfig {
         )
     }
 
-    fun activeContextModeId(context: Context): Long =
-        read(context)?.optLong("active_context_mode_id", 1L) ?: 1L
+    fun activeContextModeId(context: Context): Long {
+        val fallback = read(context)?.optLong("active_context_mode_id", 1L) ?: 1L
+        return SwaralipiBridge.safeGetActiveContextModeId(fallback)
+    }
 
     /// Opt-in telemetry gate (Settings ▸ Privacy / onboarding toggle).
     /// Defaults true to match the desktop Config default.

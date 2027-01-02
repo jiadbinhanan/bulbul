@@ -1031,6 +1031,13 @@ pub(crate) fn migrate(cfg: Config) -> Config {
 pub fn save(cfg: &Config) -> Result<()> {
     let path = config_path()?;
     let text = serde_json::to_string_pretty(cfg)?;
+    let tmp = path.with_extension("json.tmp");
+    if fs::write(&tmp, &text).is_ok() {
+        if fs::rename(&tmp, &path).is_ok() {
+            return Ok(());
+        }
+        let _ = fs::remove_file(&tmp);
+    }
     fs::write(&path, text).with_context(|| format!("writing {path:?}"))?;
     Ok(())
 }

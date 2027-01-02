@@ -107,6 +107,19 @@ object TextInjector {
                 )
             }
             var ok = node.performAction(AccessibilityNodeInfo.ACTION_SET_TEXT, args)
+            if (ok) {
+                // Verify SET_TEXT actually updated the editor — WebViews and custom editors
+                // frequently return true while silently dropping the text.
+                val probe = text.trim().take(18)
+                val refreshed = try { node.refresh() } catch (_: Throwable) { false }
+                if (refreshed && probe.isNotEmpty()) {
+                    val after = try { node.text?.toString().orEmpty() } catch (_: Throwable) { "" }
+                    if (after.isEmpty() || (after == existing && !existing.contains(probe))) {
+                        Log.w(TAG, "SET_TEXT returned true but editor text did not update — falling back to paste")
+                        ok = false
+                    }
+                }
+            }
             if (!ok) ok = pasteInto(svc, node, text)
             if (!ok) {
                 Log.w(TAG, "SET_TEXT and PASTE both failed")
@@ -123,7 +136,9 @@ object TextInjector {
 
     /// Focused-editable discovery, most-reliable first:
     ///   1. service findFocus  2. per-window-root findFocus
-    ///   3. DFS for a focused editable  4. DFS for any editable.
+    ///   3. DFS for a focused editable.
+    /// Deliberately avoids blindly injecting into an unrelated non-focused
+    /// editable node so failed inserts fall back safely to the clipboard.
     ///
     /// Password/PIN fields are never a target at any step — a transcript
     /// landing in a credential prompt is always wrong (and dictating a
@@ -146,12 +161,6 @@ object TextInjector {
             for (w in windows) {
                 val root = w.root ?: continue
                 val found = dfs(root, 0) { it.isEditable && !it.isPassword && it.isFocused }
-                if (found != null) return found
-                root.recycle()
-            }
-            for (w in windows) {
-                val root = w.root ?: continue
-                val found = dfs(root, 0) { it.isEditable && !it.isPassword }
                 if (found != null) return found
                 root.recycle()
             }

@@ -3047,25 +3047,26 @@ fn delete_context_mode(
 fn set_active_context_mode(
     app: AppHandle,
     id: i64,
-) -> Result<(), String> {
+) -> Result<i64, String> {
     let state = app.state::<AppState>();
+    let resolved = db::set_active_context_mode_id(&state.db, id).map_err(|e| format!("{e:#}"))?;
     let (language, stt_provider, hide_tray) = {
         let mut cfg = state.config.lock();
-        cfg.active_context_mode_id = id;
+        cfg.active_context_mode_id = resolved;
         config::save(&cfg).map_err(|e| format!("{e:#}"))?;
         (cfg.language.clone(), cfg.stt_provider.clone(), cfg.hide_tray)
     };
-    let _ = app.emit("context-modes-changed", id);
+    let _ = app.emit("context-modes-changed", resolved);
     let _ = app.emit(
         "config-changed",
         serde_json::json!({
             "language": language,
             "stt_provider": stt_provider,
-            "active_context_mode_id": id,
+            "active_context_mode_id": resolved,
             "hide_tray": hide_tray,
         }),
     );
-    Ok(())
+    Ok(resolved)
 }
 
 #[tauri::command]

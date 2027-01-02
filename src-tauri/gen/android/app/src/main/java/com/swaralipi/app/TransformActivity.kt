@@ -37,6 +37,7 @@ import android.graphics.Typeface
 import android.graphics.drawable.ColorDrawable
 import android.graphics.drawable.Drawable
 import android.graphics.drawable.GradientDrawable
+import android.os.Build
 import android.os.Bundle
 import android.text.TextUtils
 import android.util.TypedValue
@@ -56,9 +57,13 @@ class TransformActivity : Activity() {
     private var selectedText: CharSequence = ""
     private var readOnly = false
     private var busy = false
+    private var exiting = false
 
+    private lateinit var rootScrim: FrameLayout
     private lateinit var sheet: LinearLayout
     private lateinit var listContainer: LinearLayout
+    private var sheetAnimator: ObjectAnimator? = null
+    private var scrimAnimator: ObjectAnimator? = null
 
     private val night: Boolean
         get() = (resources.configuration.uiMode and Configuration.UI_MODE_NIGHT_MASK) ==
@@ -66,29 +71,32 @@ class TransformActivity : Activity() {
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        suppressActivityTransition(open = true)
 
         if (intent?.action != Intent.ACTION_PROCESS_TEXT) {
-            finish(); return
+            finishImmediate(); return
         }
         selectedText = intent.getCharSequenceExtra(Intent.EXTRA_PROCESS_TEXT) ?: ""
         readOnly = intent.getBooleanExtra(Intent.EXTRA_PROCESS_TEXT_READONLY, false)
 
         if (selectedText.isBlank()) {
             toast("Select some text to transform")
-            finish(); return
+            finishImmediate(); return
         }
 
         setContentView(buildRoot())
         animateIn()
     }
 
+    @Deprecated("Deprecated in Java")
     override fun onBackPressed() = dismiss()
 
     // ---------------- Layout ----------------
 
     private fun buildRoot(): View {
-        val root = FrameLayout(this).apply {
+        rootScrim = FrameLayout(this).apply {
             setBackgroundColor(if (night) 0x99000000.toInt() else 0x66000000)
+            alpha = 0f
             // Tapping the scrim (anywhere outside the sheet) cancels.
             setOnClickListener { dismiss() }
         }
@@ -153,8 +161,8 @@ class TransformActivity : Activity() {
             isVerticalScrollBarEnabled = false
         })
 
-        root.addView(sheet)
-        return root
+        rootScrim.addView(sheet)
+        return rootScrim
     }
 
     private fun transformRow(t: Transforms.Transform): View {
@@ -215,7 +223,10 @@ class TransformActivity : Activity() {
             if (apiKey.isBlank()) {
                 runOnUiThread {
                     toast("Add your Groq API key in Swaralipi settings")
-                    finish()
+                    animateOutAndFinish {
+                        setResult(RESULT_CANCELED)
+                        finishImmediate()
+                    }
                 }
                 return@thread
             }
@@ -223,7 +234,10 @@ class TransformActivity : Activity() {
             runOnUiThread {
                 if (out.isNullOrBlank()) {
                     toast("Transform failed — check your connection")
-                    finish()
+                    animateOutAndFinish {
+                        setResult(RESULT_CANCELED)
+                        finishImmediate()
+                    }
                 } else {
                     returnResult(out)
                 }
@@ -239,11 +253,16 @@ class TransformActivity : Activity() {
             val cm = getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
             cm.setPrimaryClip(ClipData.newPlainText("Swaralipi", text))
             toast("Transformed text copied")
-            setResult(RESULT_CANCELED)
+            animateOutAndFinish {
+                setResult(RESULT_CANCELED)
+                finishImmediate()
+            }
         } else {
-            setResult(RESULT_OK, Intent().putExtra(Intent.EXTRA_PROCESS_TEXT, text as CharSequence))
+            animateOutAndFinish {
+                setResult(RESULT_OK, Intent().putExtra(Intent.EXTRA_PROCESS_TEXT, text as CharSequence))
+                finishImmediate()
+            }
         }
-        finish()
     }
 
     private fun showLoading(t: Transforms.Transform) {
@@ -268,21 +287,93 @@ class TransformActivity : Activity() {
     }
 
     private fun dismiss() {
-        if (busy) return
-        setResult(RESULT_CANCELED)
-        finish()
+        if (busy || exiting) return
+        animateOutAndFinish {
+            setResult(RESULT_CANCELED)
+            finishImmediate()
+        }
     }
 
     // ---------------- Helpers ----------------
 
     private fun animateIn() {
+        if (KeyboardMotion.reduceMotionEnabled(this)) {
+            rootScrim.alpha = 1f
+            sheet.translationY = 0f
+            return
+        }
         sheet.post {
-            sheet.translationY = sheet.height.toFloat()
-            ObjectAnimator.ofFloat(sheet, "translationY", 0f).apply {
-                duration = 220
+            sheetAnimator?.cancel()
+            scrimAnimator?.cancel()
+            val startY = sheet.height.toFloat().coerceAtLeast(dp(180f))
+            sheet.translationY = startY
+            scrimAnimator = ObjectAnimator.ofFloat(rootScrim, View.ALPHA, rootScrim.alpha, 1f).apply {
+                duration = KeyboardMotion.SHEET_ENTER_MS.toLong()
+                interpolator = KeyboardMotion.VIEW_EASE_ENTER
+                start()
+            }
+            sheetAnimator = ObjectAnimator.ofFloat(sheet, View.TRANSLATION_Y, startY, 0f).apply {
+                duration = KeyboardMotion.SHEET_ENTER_MS.toLong()
+                interpolator = KeyboardMotion.VIEW_EASE_ENTER
                 start()
             }
         }
+    }
+
+    private fun animateOutAndFinish(after: () -> Unit) {
+        if (exiting) return
+        exiting = true
+        sheetAnimator?.cancel()
+        scrimAnimator?.cancel()
+        rootScrim.animate().cancel()
+        sheet.animate().cancel()
+
+        if (KeyboardMotion.reduceMotionEnabled(this) || !::sheet.isInitialized) {
+            after()
+            return
+        }
+        val targetY = sheet.height.toFloat().coerceAtLeast(dp(180f))
+        rootScrim.animate()
+            .alpha(0f)
+            .setDuration(KeyboardMotion.SHEET_EXIT_MS.toLong())
+            .setInterpolator(KeyboardMotion.VIEW_EASE_EXIT)
+            .start()
+        var done = false
+        sheet.animate()
+            .translationY(targetY)
+            .setDuration(KeyboardMotion.SHEET_EXIT_MS.toLong())
+            .setInterpolator(KeyboardMotion.VIEW_EASE_EXIT)
+            .withEndAction {
+                if (!done) {
+                    done = true
+                    after()
+                }
+            }
+            .start()
+    }
+
+    private fun finishImmediate() {
+        finish()
+        suppressActivityTransition(open = false)
+    }
+
+    private fun suppressActivityTransition(open: Boolean) {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE) {
+            overrideActivityTransition(
+                if (open) OVERRIDE_TRANSITION_OPEN else OVERRIDE_TRANSITION_CLOSE,
+                0,
+                0,
+            )
+        } else {
+            @Suppress("DEPRECATION")
+            overridePendingTransition(0, 0)
+        }
+    }
+
+    override fun onDestroy() {
+        sheetAnimator?.cancel()
+        scrimAnimator?.cancel()
+        super.onDestroy()
     }
 
     private fun toast(msg: String) = Toast.makeText(this, msg, Toast.LENGTH_SHORT).show()

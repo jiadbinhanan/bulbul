@@ -321,7 +321,10 @@ class SwaralipiForegroundService : Service() {
 
                     if (!injected) clipboardFallback(result.activeText)
                     completedWithDelay = true
-                    SwaralipiAccessibilityService.updateOverlayPhase(OverlayPhase.DONE, "Done ✓")
+                    SwaralipiAccessibilityService.updateOverlayPhase(
+                        OverlayPhase.DONE,
+                        if (injected) "Done ✓" else "Copied ✓",
+                    )
                     uiHandler.postDelayed({
                         SwaralipiAccessibilityService.updateOverlayPhase(OverlayPhase.IDLE)
                         finishServiceSession()
@@ -360,13 +363,19 @@ class SwaralipiForegroundService : Service() {
     }
 
     private fun clipboardFallback(text: String) {
-        try {
-            val cm = getSystemService(Context.CLIPBOARD_SERVICE)
-                as android.content.ClipboardManager
-            cm.setPrimaryClip(android.content.ClipData.newPlainText("Swaralipi", text))
-            showToast("Swaralipi: transcript copied — long-press the field to paste", Toast.LENGTH_LONG)
-        } catch (t: Throwable) {
-            Log.w(TAG, "clipboard fallback failed", t)
+        uiHandler.post {
+            try {
+                val cm = getSystemService(Context.CLIPBOARD_SERVICE)
+                    as android.content.ClipboardManager
+                cm.setPrimaryClip(android.content.ClipData.newPlainText("Swaralipi", text))
+                Toast.makeText(
+                    this,
+                    "Swaralipi: ইনপুট বক্সে পেস্ট হয়নি — ক্লিপবোর্ডে কপি করা হয়েছে",
+                    Toast.LENGTH_LONG,
+                ).show()
+            } catch (t: Throwable) {
+                Log.w(TAG, "clipboard fallback failed", t)
+            }
         }
     }
 

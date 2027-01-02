@@ -225,6 +225,26 @@ object SwaralipiBridge {
     external fun getContextModes(): String
 
     @JvmStatic
+    external fun getActiveContextModeId(): Long
+
+    @JvmStatic
+    external fun setActiveContextModeId(id: Long): Long
+
+    fun safeGetActiveContextModeId(fallback: Long): Long = try {
+        val id = getActiveContextModeId()
+        if (id > 0L) id else fallback
+    } catch (_: Throwable) {
+        fallback
+    }
+
+    fun safeSetActiveContextModeId(id: Long): Long = try {
+        val resolved = setActiveContextModeId(id)
+        if (resolved > 0L) resolved else id
+    } catch (_: Throwable) {
+        id
+    }
+
+    @JvmStatic
     external fun getDictationPhase(): Int
 
     fun safeGetDictationPhase(): Int = try {

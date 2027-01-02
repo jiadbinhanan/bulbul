@@ -2,6 +2,7 @@
 // Copyright (c) 2026 Romanch Roshan Singh
 
 import { useEffect, useRef } from "react";
+import { useAnimatedPresence } from "../hooks/useAnimatedPresence.js";
 import "./ConfirmDialog.css";
 
 /**
@@ -57,15 +58,18 @@ export default function ConfirmDialog({
     return () => document.removeEventListener("keydown", onKey);
   }, [open, dismiss]);
 
-  if (!open) return null;
+  const { mounted, isClosing, onAnimationEnd } = useAnimatedPresence(open, { exitDuration: 125 });
+
+  if (!mounted) return null;
 
   return (
     <div
-      className="confirm-overlay"
+      className={`confirm-overlay ${isClosing ? "exiting" : ""}`}
+      onAnimationEnd={onAnimationEnd}
       onMouseDown={(e) => {
         // Only treat as backdrop dismissal if the press started on the
         // backdrop itself, not on the modal card.
-        if (e.target === e.currentTarget) dismiss?.();
+        if (e.target === e.currentTarget && !isClosing) dismiss?.();
       }}
     >
       <div

@@ -107,6 +107,41 @@ html.platform-android * {
 
   /* Shadow */
   --shadow: rgba(0, 0, 0, 0.4);
+
+  /* Motion tokens (120Hz-calibrated, strictly zero overshoot) */
+  --ease-enter: cubic-bezier(0.2, 0, 0, 1);
+  --ease-exit: cubic-bezier(0.3, 0, 1, 1);
+  --ease-standard: cubic-bezier(0.22, 1, 0.36, 1);
+  --dur-press: 80ms;
+  --dur-micro: 100ms;
+  --dur-enter: 180ms;
+  --dur-exit: 125ms;
+  --dur-popup-enter: 165ms;
+  --dur-popup-exit: 115ms;
+  --dur-sheet-enter: 190ms;
+  --dur-sheet-exit: 130ms;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  :root {
+    --dur-press: 0.01ms;
+    --dur-micro: 0.01ms;
+    --dur-enter: 0.01ms;
+    --dur-exit: 0.01ms;
+    --dur-popup-enter: 0.01ms;
+    --dur-popup-exit: 0.01ms;
+    --dur-sheet-enter: 0.01ms;
+    --dur-sheet-exit: 0.01ms;
+  }
+
+  *,
+  *::before,
+  *::after {
+    animation-duration: 0.01ms !important;
+    animation-iteration-count: 1 !important;
+    transition-duration: 0.01ms !important;
+    scroll-behavior: auto !important;
+  }
 }
 
 :root[data-theme="light"] {

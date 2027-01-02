@@ -22,6 +22,7 @@ import TooltipProvider from "./components/TooltipProvider.jsx";
 import LinuxSupportBanner from "./LinuxSupportBanner.jsx";
 import HotkeyHealthBanner from "./HotkeyHealthBanner.jsx";
 import { applyTheme } from "./theme.js";
+import { useAnimatedPresence } from "./hooks/useAnimatedPresence.js";
 import { IS_LINUX, IS_MAC, RELAUNCH_HINT, IS_ANDROID } from "./platform.js";
 import "./App.css";
 
@@ -131,6 +132,8 @@ function App() {
     IS_MAC ? null : true,
   );
   const [showPrivacy, setShowPrivacy] = useState(false);
+  const morePresence = useAnimatedPresence(moreOpen, { exitDuration: 130 });
+  const privacyPresence = useAnimatedPresence(showPrivacy, { exitDuration: 125 });
   const [status, setStatus] = useState({ state: "idle" });
   const [sidebarOpen, setSidebarOpen] = useState(true);
   const [isFullscreen, setIsFullscreen] = useState(false);
@@ -491,7 +494,13 @@ function App() {
     return (
       <>
       <div className="app-shell m-shell">
-        {showPrivacy && <PrivacyModal onAck={ackPrivacy} />}
+        {privacyPresence.mounted && (
+          <PrivacyModal
+            onAck={ackPrivacy}
+            isClosing={privacyPresence.isClosing}
+            onAnimationEnd={privacyPresence.onAnimationEnd}
+          />
+        )}
         <header className="m-appbar">
           <button
             className="m-icon-btn"
@@ -541,8 +550,12 @@ function App() {
           ))}
         </nav>
 
-        {moreOpen && (
-          <div className="m-sheet-overlay" onClick={() => setMoreOpen(false)}>
+        {morePresence.mounted && (
+          <div
+            className={`m-sheet-overlay ${morePresence.isClosing ? "exiting" : ""}`}
+            onAnimationEnd={morePresence.onAnimationEnd}
+            onClick={() => setMoreOpen(false)}
+          >
             <div className="m-sheet" onClick={(e) => e.stopPropagation()}>
               <div className="m-sheet-grab" />
               {secondary.map((s) => {
@@ -638,7 +651,13 @@ function App() {
         )}
         </>
       )}
-      {showPrivacy && <PrivacyModal onAck={ackPrivacy} />}
+      {privacyPresence.mounted && (
+        <PrivacyModal
+          onAck={ackPrivacy}
+          isClosing={privacyPresence.isClosing}
+          onAnimationEnd={privacyPresence.onAnimationEnd}
+        />
+      )}
 
       <aside className="sidebar">
         <div className="brand">
@@ -886,9 +905,12 @@ function TitleBar({ sidebarOpen, onToggleSidebar, resolvedTheme, onToggleTheme }
   );
 }
 
-function PrivacyModal({ onAck }) {
+function PrivacyModal({ onAck, isClosing = false, onAnimationEnd }) {
   return (
-    <div className="modal-overlay">
+    <div
+      className={`modal-overlay ${isClosing ? "exiting" : ""}`}
+      onAnimationEnd={onAnimationEnd}
+    >
       <div className="modal">
         <h2>Before you start</h2>
         <p>

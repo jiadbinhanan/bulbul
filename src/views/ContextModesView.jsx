@@ -13,6 +13,7 @@ import {
   providerDisplayName,
   useModelRegistry,
 } from "../hooks/useModelRegistry.js";
+import { useAnimatedPresence } from "../hooks/useAnimatedPresence.js";
 import "./ContextModesView.css";
 
 const PRESET_ICONS = ["⚡", "💻", "✉️", "💬", "🌐", "📝", "🎯", "🛠️", "💡", "🤖"];
@@ -22,7 +23,14 @@ export default function ContextModesView() {
   const [activeId, setActiveId] = useState(1);
   const [loading, setLoading] = useState(true);
   const [editingMode, setEditingMode] = useState(null);
+  const [cachedEditingMode, setCachedEditingMode] = useState(null);
+  const modalPresence = useAnimatedPresence(Boolean(editingMode), { exitDuration: 125 });
+  const modalMode = editingMode || cachedEditingMode;
   const [isNew, setIsNew] = useState(false);
+
+  useEffect(() => {
+    if (editingMode) setCachedEditingMode(editingMode);
+  }, [editingMode]);
   const [showPaidModels, setShowPaidModels] = useState(false);
   const [sttRecs, setSttRecs] = useState([]);
   const [formError, setFormError] = useState("");
@@ -31,12 +39,31 @@ export default function ContextModesView() {
   const { models, refreshing, refreshRegistry } = useModelRegistry();
 
   useEffect(() => {
-    loadData();
-    const un = listen("context-modes-changed", () => {
-      loadData();
+    loadData(false);
+    const silentReload = () => loadData(true);
+    const onVisibility = () => {
+      if (document.visibilityState === "visible") silentReload();
+    };
+    const unModes = listen("context-modes-changed", silentReload);
+    const unCfg = listen("config-changed", (e) => {
+      const id = e?.payload?.active_context_mode_id;
+      if (typeof id === "number" && id > 0) {
+        setActiveId(id);
+      } else {
+        silentReload();
+      }
     });
+    window.addEventListener("swaralipi-app-resume", silentReload);
+    window.addEventListener("swaralipi-context-mode-changed", silentReload);
+    window.addEventListener("focus", silentReload);
+    document.addEventListener("visibilitychange", onVisibility);
     return () => {
-      un.then((f) => f());
+      unModes.then((f) => f());
+      unCfg.then((f) => f());
+      window.removeEventListener("swaralipi-app-resume", silentReload);
+      window.removeEventListener("swaralipi-context-mode-changed", silentReload);
+      window.removeEventListener("focus", silentReload);
+      document.removeEventListener("visibilitychange", onVisibility);
     };
   }, []);
 
@@ -56,28 +83,34 @@ export default function ContextModesView() {
     };
   }, [editingMode?.language, editingMode?.id]);
 
-  async function loadData() {
+  async function loadData(silent = false) {
     try {
-      setLoading(true);
+      if (!silent) setLoading(true);
       const [modesList, cfg] = await Promise.all([
         invoke("list_context_modes"),
         invoke("get_config"),
       ]);
-      setModes(modesList || []);
-      setActiveId(cfg.active_context_mode_id || 1);
+      const nextModes = modesList || [];
+      setModes(nextModes);
+      const rawId = cfg?.active_context_mode_id || 1;
+      const valid = nextModes.some((m) => m.id === rawId);
+      setActiveId(valid ? rawId : nextModes[0]?.id || 1);
     } catch (e) {
       console.error("Failed to load context modes:", e);
+      if (!silent) setInfoMsg(`Failed to load context modes: ${e}`);
     } finally {
-      setLoading(false);
+      if (!silent) setLoading(false);
     }
   }
 
   async function handleSetActive(id) {
+    setInfoMsg("");
     try {
-      await invoke("set_active_context_mode", { id });
-      setActiveId(id);
+      const resolved = await invoke("set_active_context_mode", { id });
+      setActiveId(typeof resolved === "number" && resolved > 0 ? resolved : id);
     } catch (e) {
       console.error("Failed to set active mode:", e);
+      setInfoMsg(`Failed to set active mode: ${e}`);
     }
   }
 
@@ -153,7 +186,7 @@ export default function ContextModesView() {
           await handleSetActive(remaining[0].id);
         }
       }
-      await loadData();
+      await loadData(true);
     } catch (e) {
       console.error("Failed to delete context mode:", e);
       setInfoMsg(`Failed to delete mode: ${e}`);
@@ -194,7 +227,7 @@ export default function ContextModesView() {
       });
 
       setEditingMode(null);
-      await loadData();
+      await loadData(true);
     } catch (err) {
       console.error("Failed to save context mode:", err);
       setFormError(`Error saving mode: ${err}`);
@@ -346,8 +379,12 @@ export default function ContextModesView() {
         </div>
       )}
 
-      {editingMode && (
-        <div className="modal-backdrop" onClick={() => setEditingMode(null)}>
+      {modalPresence.mounted && modalMode && ((editingMode) => (
+        <div
+          className={`modal-backdrop ${modalPresence.isClosing ? "exiting" : ""}`}
+          onAnimationEnd={modalPresence.onAnimationEnd}
+          onClick={() => !modalPresence.isClosing && setEditingMode(null)}
+        >
           <div className="modal-content mode-edit-modal" onClick={(e) => e.stopPropagation()}>
             <div className="modal-header">
               <h2>{isNew ? "Create Context Mode" : `Edit "${editingMode.name}"`}</h2>
@@ -705,7 +742,7 @@ export default function ContextModesView() {
             </form>
           </div>
         </div>
-      )}
+      ))(modalMode)}
 
       <ConfirmDialog
         open={pendingDeleteId !== null}

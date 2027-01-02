@@ -13,8 +13,10 @@ import ConfirmDialog from "../components/ConfirmDialog.jsx";
 import MouseButtonRecorder from "../components/MouseButtonRecorder.jsx";
 import { LANGUAGES } from "../constants/languages.js";
 import { useModelRegistry } from "../hooks/useModelRegistry.js";
+import { useAnimatedPresence } from "../hooks/useAnimatedPresence.js";
 import { AUTOSTART_LABEL, IS_ANDROID, IS_LINUX, IS_MAC, RELAUNCH_HINT, THEME_FOLLOW_HINT } from "../platform.js";
 import { getAvatarInitials, resizeImageToAvatarDataUrl } from "../utils/avatar.js";
+import swaralipiMark from "../assets/swaralipi-mark.png";
 
 const THEMES = [
   { value: "dark", label: "Dark" },
@@ -252,7 +254,9 @@ export default function SettingsView({
     };
   }, [recordingHotkeyFor, config, updateConfig]);
 
-  if (!open || !config) return null;
+  const modalPresence = useAnimatedPresence(open, { exitDuration: 125 });
+
+  if (!modalPresence.mounted || !config) return null;
 
   const hasKey = config.groq_api_key && config.groq_api_key.trim().length > 0;
   const hasGeminiKey = config.gemini_api_key && config.gemini_api_key.trim().length > 0;
@@ -431,12 +435,13 @@ export default function SettingsView({
 
   return createPortal(
     <div
-      className="settings-backdrop"
+      className={`settings-backdrop ${modalPresence.isClosing ? "exiting" : ""}`}
+      onAnimationEnd={modalPresence.onAnimationEnd}
       onMouseDown={(e) => {
         // Click on the dim area outside the modal closes — but only
         // when the click originated AND released on the backdrop, so a
         // drag-select that ends outside doesn't accidentally close.
-        if (e.target === e.currentTarget) onClose?.();
+        if (e.target === e.currentTarget && !modalPresence.isClosing) onClose?.();
       }}
       role="dialog"
       aria-modal="true"
@@ -1036,7 +1041,9 @@ function PaneLocalModels({ config, updateConfig }) {
                   <div className="local-model-progress-bar">
                     <div
                       className="local-model-progress-fill"
-                      style={{ width: `${Math.min(100, Math.max(0, progress.percent || 0))}%` }}
+                      style={{
+                        transform: `scaleX(${Math.min(1, Math.max(0, (progress.percent || 0) / 100))})`,
+                      }}
                     />
                   </div>
                   <div className="muted small">
@@ -1822,6 +1829,24 @@ function PaneOverlay({ config, updateConfig }) {
   const [snoozedUntil, setSnoozedUntil] = useState(0);
   const [perms, setPerms] = useState({ microphone: false, overlay: false, accessibility: false });
   const [permBusy, setPermBusy] = useState(false);
+  const refreshTimerRef = useRef(null);
+
+  const scheduleBubbleRefresh = (immediate = false) => {
+    if (refreshTimerRef.current) clearTimeout(refreshTimerRef.current);
+    if (immediate) {
+      invoke("refresh_floating_bubble").catch(() => {});
+    } else {
+      refreshTimerRef.current = setTimeout(() => {
+        invoke("refresh_floating_bubble").catch(() => {});
+      }, 80);
+    }
+  };
+
+  useEffect(() => {
+    return () => {
+      if (refreshTimerRef.current) clearTimeout(refreshTimerRef.current);
+    };
+  }, []);
 
   async function refreshPerms(allowAutoEnable = false) {
     try {
@@ -2000,6 +2025,67 @@ function PaneOverlay({ config, updateConfig }) {
         onChange={handleToggleBubble}
       />
       <Row
+        title="Live bubble preview"
+        hint="Shows the exact diameter and opacity your floating bubble will use."
+        stack
+      >
+        <div
+          style={{
+            display: "flex",
+            alignItems: "center",
+            justifyContent: "center",
+            minHeight: "118px",
+            padding: "14px",
+            borderRadius: "12px",
+            border: "1px dashed var(--border-strong, rgba(255,255,255,0.16))",
+            background:
+              "radial-gradient(circle at 20% 20%, rgba(0,224,255,0.08), transparent 55%), radial-gradient(circle at 80% 80%, rgba(0,153,255,0.08), transparent 55%), var(--surface-2, rgba(255,255,255,0.03))",
+          }}
+        >
+          <div
+            style={{
+              width: `${size}px`,
+              height: `${size}px`,
+              borderRadius: "999px",
+              opacity: opacityPct / 100,
+              padding: "1.25px",
+              background:
+                "linear-gradient(135deg, #002D72, #0099FF, #00E0FF, #00F0E0, #0047A0)",
+              boxShadow: "0 4px 12px rgba(0, 0, 0, 0.35)",
+              display: "flex",
+              alignItems: "center",
+              justifyContent: "center",
+              flexShrink: 0,
+            }}
+            aria-label={`Floating bubble preview (${size}dp, ${opacityPct}% opacity)`}
+          >
+            <div
+              style={{
+                width: "100%",
+                height: "100%",
+                borderRadius: "999px",
+                background: "#121622",
+                display: "flex",
+                alignItems: "center",
+                justifyContent: "center",
+              }}
+            >
+              <img
+                src={swaralipiMark}
+                alt="Swaralipi bubble preview"
+                style={{
+                  width: `${Math.round(size * 0.56)}px`,
+                  height: `${Math.round(size * 0.56)}px`,
+                  objectFit: "contain",
+                  display: "block",
+                  pointerEvents: "none",
+                }}
+              />
+            </div>
+          </div>
+        </div>
+      </Row>
+      <Row
         title="Bubble opacity"
         hint="How see-through the floating dictation bubble is."
         stack
@@ -2011,9 +2097,12 @@ function PaneOverlay({ config, updateConfig }) {
             max="100"
             step="5"
             value={opacityPct}
-            onChange={(e) =>
-              updateConfig({ ...config, overlay_opacity: Number(e.target.value) / 100 })
-            }
+            onChange={(e) => {
+              const nextOpacity = Number(e.target.value) / 100;
+              updateConfig({ ...config, overlay_opacity: nextOpacity });
+              scheduleBubbleRefresh(false);
+            }}
+            onPointerUp={() => scheduleBubbleRefresh(true)}
             aria-label="Bubble opacity"
           />
           <span className="settings-slider-val">{opacityPct}%</span>
@@ -2027,10 +2116,15 @@ function PaneOverlay({ config, updateConfig }) {
             max="96"
             step="4"
             value={size}
-            onChange={(e) => updateConfig({ ...config, overlay_size: Number(e.target.value) })}
+            onChange={(e) => {
+              const nextSize = Number(e.target.value);
+              updateConfig({ ...config, overlay_size: nextSize });
+              scheduleBubbleRefresh(false);
+            }}
+            onPointerUp={() => scheduleBubbleRefresh(true)}
             aria-label="Bubble size"
           />
-          <span className="settings-slider-val">{size}px</span>
+          <span className="settings-slider-val">{size}dp</span>
         </div>
       </Row>
       <Row
@@ -2076,7 +2170,7 @@ function PaneOverlay({ config, updateConfig }) {
         </div>
       </Row>
       <p className="muted small settings-note">
-        Changes take effect the next time the bubble appears.
+        Opacity and size update live — adjust using the preview above.
       </p>
     </>
   );
